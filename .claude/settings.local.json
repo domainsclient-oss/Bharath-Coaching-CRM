@@ -1,0 +1,24 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npx tsc:*)",
+      "Bash(grep -r currentBranch src/lib/ --include=*.ts --include=*.tsx)",
+      "Bash(grep -rn currentBranchb /home/user/studio/src/app --include=*.tsx)",
+      "Bash(grep -rn \"useAuth.*role\\\\b\\\\|{ role\\\\|, role \" /home/user/studio/src/app --include=*.tsx)",
+      "Bash(npm run:*)",
+      "Bash(npm install:*)",
+      "Bash(grep -n \"testAttemptService\" /home/user/studio/src/app/student/tests/*/take/page.tsx)",
+      "Bash(grep:*)",
+      "Bash(node:*)",
+      "Bash(echo \"Exit code: $?\")",
+      "Bash(ls /home/user/studio/next.config*)",
+      "Bash(ls /home/user/studio/.next/next.config*)",
+      "Bash(curl:*)",
+      "Bash(fuser -k 9002/tcp)",
+      "Bash(pkill -f next)",
+      "Bash(pkill -f node.*9002)",
+      "Bash(firebase deploy:*)",
+      "Bash(journalctl -n 50)"
+    ]
+  }
+}
