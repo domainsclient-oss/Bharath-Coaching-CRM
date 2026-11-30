@@ -19,7 +19,7 @@ import {
 import {
   Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
-import { CATEGORY_COLORS } from "@/data/inventoryData";
+import { categoryColor } from "@/hooks/useInventoryCategories";
 import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { addDocument, updateDocument, deleteDocument } from "@/services/firestoreService";
@@ -177,7 +177,7 @@ export default function ItemCategoriesPage() {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {categories.map(cat => {
               const liveCount  = itemCounts[cat.name] ?? 0;
-              const colorClass = CATEGORY_COLORS[cat.name as keyof typeof CATEGORY_COLORS] ?? "bg-slate-100 text-slate-700";
+              const colorClass = categoryColor(cat.name);
               return (
                 <Card key={cat.id} className="border-none shadow-sm hover:shadow-md transition-shadow">
                   <CardContent className="p-5">
@@ -250,7 +250,7 @@ export default function ItemCategoriesPage() {
                 <TableRow key={cat.id} className="hover:bg-slate-50/50">
                   <TableCell className="text-center text-xs text-muted-foreground">{idx + 1}</TableCell>
                   <TableCell>
-                    <Badge className={`text-xs ${CATEGORY_COLORS[cat.name as keyof typeof CATEGORY_COLORS] ?? "bg-slate-100 text-slate-700"}`}>
+                    <Badge className={`text-xs ${categoryColor(cat.name)}`}>
                       {cat.name}
                     </Badge>
                   </TableCell>

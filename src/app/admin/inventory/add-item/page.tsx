@@ -22,7 +22,7 @@ import {
 import {
   Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
-import { ITEM_CATEGORIES, CATEGORY_COLORS } from "@/data/inventoryData";
+import { categoryColor, useInventoryCategories } from "@/hooks/useInventoryCategories";
 import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { addDocument, updateDocument, deleteDocument } from "@/services/firestoreService";
@@ -36,19 +36,29 @@ interface InventoryItem {
   totalStock: number;
   issuedStock: number;
   availableStock: number;
+  /** Set aside for students whose fee for it is not paid yet (lib/itemSales) */
+  reservedStock?: number;
   minStockLevel: number;
   lastRestockedDate?: string;
   branchId: string;
+  /** The student handbook (charged on admission; stock goes down when its fee is paid) */
+  isHandbook?: boolean;
+  /** Listed on Add Student (handbook, bag, ID card …) — any number of items */
+  onAdmission?: boolean;
+  /** Price charged to a student (handbook) */
+  price?: number;
 }
 
 const UNITS = ["Nos", "Reams", "Box", "Set", "Kg", "Litres", "Packets", "Pairs", "Rolls"];
 
-const EMPTY = { name: "", category: "Stationery", unit: "Nos", totalStock: 0, availableStock: 0, minStockLevel: 5 };
+const EMPTY = { name: "", category: "", unit: "Nos", totalStock: 0, availableStock: 0, minStockLevel: 5, onAdmission: false, price: 0 };
 
 export default function AddItemPage() {
   const { currentBranch } = useBranch();
 
   const { data: items, loading } = useFirestoreCollection<InventoryItem>("inventoryItems", currentBranch);
+  // Real categories from Inventory → Item Category (plus any an item already uses).
+  const { categories: itemCategories, loading: catLoading } = useInventoryCategories(currentBranch, items);
 
   const [search,     setSearch]     = useState("");
   const [catFilter,  setCatFilter]  = useState("All");
@@ -82,6 +92,9 @@ export default function AddItemPage() {
       totalStock:     item.totalStock     ?? 0,
       availableStock: item.availableStock ?? 0,
       minStockLevel:  item.minStockLevel  ?? 5,
+      // The older "Student handbook" flag counts as "Give on admission".
+      onAdmission:    !!(item.onAdmission || item.isHandbook),
+      price:          item.price ?? 0,
     });
     setIsOpen(true);
   };
@@ -90,11 +103,18 @@ export default function AddItemPage() {
     if (!form.name.trim()) {
       toast({ title: "Item name is required.", variant: "destructive" }); return;
     }
+    if (!form.category.trim()) {
+      toast({ title: "Choose a category", description: "Add categories in Inventory → Item Category.", variant: "destructive" }); return;
+    }
+    if (form.onAdmission && !(form.price > 0)) {
+      toast({ title: "Enter the price", description: "Items given on admission are charged to the student.", variant: "destructive" }); return;
+    }
     setSaving(true);
     try {
       if (editing) {
         const issuedStock = editing.issuedStock ?? 0;
-        const available   = Math.max(0, form.totalStock - issuedStock);
+        // Reserved pieces (fee not paid yet) are not free to issue either.
+        const available   = Math.max(0, form.totalStock - issuedStock - (editing.reservedStock ?? 0));
         await updateDocument("inventoryItems", editing.id, {
           name:           form.name.trim(),
           category:       form.category,
@@ -102,6 +122,9 @@ export default function AddItemPage() {
           totalStock:     form.totalStock,
           availableStock: available,
           minStockLevel:  form.minStockLevel,
+          onAdmission:    form.onAdmission,
+          isHandbook:     false,
+          price:          form.price || 0,
         });
         toast({ title: "Item Updated", description: `"${form.name}" updated.` });
       } else {
@@ -114,6 +137,8 @@ export default function AddItemPage() {
           issuedStock:       0,
           availableStock:    available,
           minStockLevel:     form.minStockLevel,
+          onAdmission:       form.onAdmission,
+          price:             form.price || 0,
           lastRestockedDate: new Date().toISOString().split("T")[0],
           branchId:          currentBranch,
         });
@@ -197,7 +222,7 @@ export default function AddItemPage() {
                 <SelectTrigger className="w-44"><SelectValue placeholder="All Categories" /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="All">All Categories</SelectItem>
-                  {ITEM_CATEGORIES.map(c => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                  {itemCategories.map(c => <SelectItem key={c} value={c}>{c}</SelectItem>)}
                 </SelectContent>
               </Select>
               <Button className="bg-[#1E2A4A] hover:bg-[#0D7C8F] gap-2" onClick={openAdd}>
@@ -254,6 +279,16 @@ export default function AddItemPage() {
                     <TableCell>
                       <div className="flex items-center gap-2">
                         <span className="font-semibold text-sm text-[#1E2A4A]">{item.name}</span>
+                        {item.onAdmission || item.isHandbook ? (
+                          <Badge className="bg-teal-100 text-teal-700 hover:bg-teal-100 text-[10px]" title="Listed on Add Student">On admission · ₹{(item.price ?? 0).toLocaleString("en-IN")}</Badge>
+                        ) : (item.price ?? 0) > 0 ? (
+                          <Badge variant="outline" className="text-[10px]">₹{(item.price ?? 0).toLocaleString("en-IN")}</Badge>
+                        ) : null}
+                        {(item.reservedStock ?? 0) > 0 && (
+                          <Badge className="bg-amber-100 text-amber-700 hover:bg-amber-100 text-[10px]" title="Set aside for students whose fee is not paid yet">
+                            {item.reservedStock} reserved
+                          </Badge>
+                        )}
                         {available === 0
                           ? <Badge className="bg-red-100 text-red-700 text-[10px] px-1.5 py-0 hover:bg-red-100">Out of Stock</Badge>
                           : isLow
@@ -265,7 +300,7 @@ export default function AddItemPage() {
                       </div>
                     </TableCell>
                     <TableCell>
-                      <Badge className={`text-xs ${CATEGORY_COLORS[item.category as keyof typeof CATEGORY_COLORS] ?? "bg-slate-100 text-slate-700"}`}>
+                      <Badge className={`text-xs ${categoryColor(item.category)}`}>
                         {item.category}
                       </Badge>
                     </TableCell>
@@ -309,12 +344,17 @@ export default function AddItemPage() {
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
                 <Label className="text-xs font-semibold">Category *</Label>
-                <Select value={form.category} onValueChange={v => f("category", v)}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                <Select value={form.category || undefined} onValueChange={v => f("category", v)}>
+                  <SelectTrigger><SelectValue placeholder={catLoading ? "Loading…" : itemCategories.length ? "Select category" : "No categories yet"} /></SelectTrigger>
                   <SelectContent>
-                    {ITEM_CATEGORIES.map(c => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                    {itemCategories.length === 0
+                      ? <div className="px-2 py-1.5 text-xs text-muted-foreground">No categories yet — add them in Inventory → Item Category.</div>
+                      : itemCategories.map(c => <SelectItem key={c} value={c}>{c}</SelectItem>)}
                   </SelectContent>
                 </Select>
+                {!catLoading && itemCategories.length === 0 && (
+                  <Link href="/admin/inventory/categories" className="text-[11px] font-semibold text-[#0D7C8F] underline">Add categories</Link>
+                )}
               </div>
               <div className="space-y-1">
                 <Label className="text-xs font-semibold">Unit</Label>
@@ -347,7 +387,7 @@ export default function AddItemPage() {
                   className="bg-slate-50 text-muted-foreground cursor-not-allowed"
                 />
                 <p className="text-[11px] text-muted-foreground">
-                  Auto = Total − Issued ({editing?.issuedStock ?? 0} issued)
+                  Auto = Total − Issued − Reserved ({editing?.issuedStock ?? 0} issued{editing?.reservedStock ? `, ${editing.reservedStock} reserved` : ""})
                 </p>
               </div>
             </div>
@@ -355,6 +395,30 @@ export default function AddItemPage() {
               <Label className="text-xs font-semibold">Minimum Stock Alert Level</Label>
               <Input type="number" min={0} value={form.minStockLevel} onChange={e => f("minStockLevel", Number(e.target.value))} />
               <p className="text-[11px] text-muted-foreground">Alert when stock falls at or below this level.</p>
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs font-semibold">Price to students (₹)</Label>
+              <Input type="number" min={0} value={form.price || ""} placeholder="0 = not sold (staff / free items)"
+                onChange={e => setForm(p => ({ ...p, price: Number(e.target.value) }))} />
+              <p className="text-[11px] text-muted-foreground">
+                With a price, issuing it to a student adds the fee; it is reserved until the fee is fully paid.
+              </p>
+            </div>
+            {/* Items every new student gets (handbook, bag …) — listed on Add Student with a tick box */}
+            <div className="rounded-lg border border-[#0D7C8F]/30 bg-teal-50/40 p-3 space-y-2">
+              <label className="flex items-start gap-2 text-sm font-semibold text-[#1E2A4A] cursor-pointer">
+                <input type="checkbox" className="mt-0.5 accent-[#0D7C8F]" checked={form.onAdmission}
+                  onChange={e => setForm(p => ({ ...p, onAdmission: e.target.checked }))} />
+                <span>
+                  Give on admission
+                  <span className="block text-[11px] font-normal text-muted-foreground">
+                    Shown on Add Student and the application form with its price; ticked items are added to the student&apos;s fees and given when fully paid.
+                  </span>
+                </span>
+              </label>
+              {form.onAdmission && !(form.price > 0) && (
+                <p className="text-[11px] text-amber-700">Enter the price above — students are charged it on admission.</p>
+              )}
             </div>
           </div>
           <DialogFooter className="gap-2">

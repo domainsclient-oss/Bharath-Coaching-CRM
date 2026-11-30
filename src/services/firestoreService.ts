@@ -51,6 +51,65 @@ export interface BatchOperation {
   data?: DocumentData;
 }
 
+// --- Audit wording ---
+// "Updated book: "Wings of Fire" — changed available copies (id: Uijz…)" instead of a bare id.
+
+/** books → "book", bookIssues → "book issue", enquiries → "enquiry". */
+function recordNoun(col: string): string {
+  if (col === "fees") return "fee record";   // "Created fee record: "Arun"" — the student's fee account
+  const words = col.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().split(" ");
+  const last = words.pop() ?? "";
+  const single =
+    /(news|staff|payroll|timetable|data|settings)$/.test(last) ? last :
+    last.endsWith("ies") ? last.slice(0, -3) + "y" :
+    /(sses|ches|shes|xes)$/.test(last) ? last.slice(0, -2) :
+    last.endsWith("s") ? last.slice(0, -1) : last;
+  return [...words, single].join(" ");
+}
+
+const NAME_FIELDS = [
+  "name", "title", "studentName", "staffName", "memberName", "bookTitle", "examTitle", "testName",
+  "itemName", "teacherName", "contactName", "groupName", "category", "subject", "question", "description",
+] as const;
+
+/** The record's human name, e.g. a book's title or a student's name; "" when none. */
+function recordName(data?: DocumentData | null): string {
+  if (!data) return "";
+  for (const f of NAME_FIELDS) {
+    const v = data[f];
+    if (typeof v === "string" && v.trim()) {
+      const t = v.trim().replace(/\s+/g, " ");
+      return t.length > 60 ? t.slice(0, 57) + "…" : t;
+    }
+  }
+  return "";
+}
+
+/** availableCopies → "available copies"; bookkeeping fields left out. */
+function changedFields(data: DocumentData): string {
+  const skip = new Set(["updatedAt", "createdAt", "branchId", "id"]);
+  // "review.<studentId>.status" → "review": nested ids mean nothing in a log.
+  const keys = [...new Set(Object.keys(data).filter(k => !skip.has(k))
+    .map(k => k.split(".")[0].replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase()))];
+  if (!keys.length) return "";
+  return keys.length > 4 ? `${keys.slice(0, 4).join(", ")} +${keys.length - 4} more` : keys.join(", ");
+}
+
+function describe(verb: string, col: string, id: string, data?: DocumentData | null, changes?: string): string {
+  const name = recordName(data);
+  return `${verb} ${recordNoun(col)}${name ? `: "${name}"` : ""}${changes ? ` — changed ${changes}` : ""} (id: ${id})`;
+}
+
+/** Reads a record for its name; never fails the caller. */
+async function readForLog(col: string, id: string): Promise<DocumentData | null> {
+  try {
+    const snap = await getDoc(doc(db, col, id));
+    return snap.exists() ? snap.data() : null;
+  } catch {
+    return null;
+  }
+}
+
 // --- Generic CRUD Functions ---
 
 export const addDocument = async <T extends DocumentData>(collectionName: string, data: T): Promise<T & BaseDoc> => {
@@ -59,7 +118,7 @@ export const addDocument = async <T extends DocumentData>(collectionName: string
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
-  logAuditAuto("Create", collectionName, `Created record in ${collectionName} (id: ${docRef.id})`);
+  logAuditAuto("Create", collectionName, describe("Created", collectionName, docRef.id, data));
   return { id: docRef.id, ...data } as T & BaseDoc;
 };
 
@@ -98,13 +157,17 @@ export const updateDocument = async <T extends DocumentData>(collectionName: str
     ...data,
     updatedAt: serverTimestamp(),
   });
-  logAuditAuto("Update", collectionName, `Updated record in ${collectionName} (id: ${docId})`);
+  // The patch often lacks the name (e.g. only availableCopies), so the name is read back — in the background.
+  const changes = changedFields(data as DocumentData);
+  void (recordName(data as DocumentData) ? Promise.resolve(data as DocumentData) : readForLog(collectionName, docId))
+    .then(full => logAuditAuto("Update", collectionName, describe("Updated", collectionName, docId, full, changes)));
   return { id: docId, ...data };
 };
 
 export const deleteDocument = async (collectionName: string, docId: string): Promise<string> => {
+  const before = await readForLog(collectionName, docId);   // its name, before it's gone
   await deleteDoc(doc(db, collectionName, docId));
-  logAuditAuto("Delete", collectionName, `Deleted record from ${collectionName} (id: ${docId})`, { severity: "Warning" });
+  logAuditAuto("Delete", collectionName, describe("Deleted", collectionName, docId, before), { severity: "Warning" });
   return docId;
 };
 

@@ -4,7 +4,7 @@ import { useState, useMemo } from "react";
 import Link from "next/link";
 import {
   ChevronRight, History, Download, Search,
-  LogIn, LogOut, Users, Clock, Wifi,
+  LogIn, LogOut, Users, Clock, Wifi, List as ListIcon,
 } from "lucide-react";
 import { SharedHeader } from "@/components/layout/shared-header";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -23,6 +23,10 @@ import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { toast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
+import { TablePager, usePaged } from "@/components/ui/table-pager";
+import { BackToReports } from "@/components/reports/back-to-reports";
+import { PeriodFilter, usePeriod } from "@/components/reports/period-filter";
+import { BulkDeleteBar, ConfirmLogDelete, RowBox, RowDeleteButton, SelectAllBox, useLogDelete } from "@/components/reports/log-delete";
 
 interface AuditLog {
   id: string;
@@ -106,18 +110,32 @@ export default function UserLogPage() {
     [loginLogs]
   );
 
+  // Year + Month filter (on the event / login time), combined with the date range above.
+  const logDates = useMemo(() => loginLogs.map(l => l.timestamp), [loginLogs]);
+  const period = usePeriod(logDates);
+
+  // Local (IST) date of an event — slicing the ISO string gave the UTC date, so
+  // logins before 5:30 am landed on the previous day.
+  const localDay = (iso?: string) => {
+    const d = iso ? new Date(iso) : null;
+    return d && !isNaN(d.getTime())
+      ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}` : "";
+  };
+
   const filtered = useMemo(() =>
     loginLogs.filter(l => {
-      const ts = l.timestamp?.slice(0, 10) ?? "";
+      const ts = localDay(l.timestamp);
       return (
         (roleF   === "All" || l.role   === roleF)   &&
         (actionF === "All" || l.action === actionF) &&
         (!effectiveFrom || ts >= effectiveFrom) &&
         (!effectiveTo   || ts <= effectiveTo)   &&
+        period.match(l.timestamp) &&
         (!search || l.user?.toLowerCase().includes(search.toLowerCase()))
       );
     }),
-    [loginLogs, roleF, actionF, effectiveFrom, effectiveTo, search]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [loginLogs, roleF, actionF, effectiveFrom, effectiveTo, search, period.year, period.month]
   );
 
   // Session pairing: for each Login find the next Logout by same user
@@ -131,6 +149,7 @@ export default function UserLogPage() {
     const result: Array<{
       user: string; role: string;
       loginAt: string; logoutAt: string | null; duration: number;
+      loginId: string; logoutId: string | null;
     }> = [];
 
     Object.entries(byUser).forEach(([user, events]) => {
@@ -138,12 +157,14 @@ export default function UserLogPage() {
       for (let i = 0; i < sorted.length; i++) {
         if (sorted[i].action !== "Login") continue;
         const loginTime = sorted[i].timestamp;
-        const nextLogout = sorted.slice(i + 1).find(e => e.action === "Logout");
+        // Only a logout before this user's next login ends this session.
+        const next = sorted[i + 1];
+        const nextLogout = next && next.action === "Logout" ? next : undefined;
         const logoutTime = nextLogout?.timestamp ?? null;
         const duration = logoutTime
           ? new Date(logoutTime).getTime() - new Date(loginTime).getTime()
           : -1;
-        result.push({ user, role: sorted[i].role, loginAt: loginTime, logoutAt: logoutTime, duration });
+        result.push({ user, role: sorted[i].role, loginAt: loginTime, logoutAt: logoutTime, duration, loginId: sorted[i].id, logoutId: nextLogout?.id ?? null });
       }
     });
 
@@ -179,18 +200,64 @@ export default function UserLogPage() {
     return { total: filtered.length, uniqueUsers, logins, logouts, activeNow };
   }, [filtered, loginLogs]);
 
+  // Long lists are paged; Export still downloads every filtered row.
+  // Session History follows the role, search and date filters too (by login date).
+  const shownSessions = useMemo(() => sessions.filter(x => {
+    const day = localDay(x.loginAt);
+    return (roleF === "All" || x.role === roleF) &&
+      (!effectiveFrom || day >= effectiveFrom) && (!effectiveTo || day <= effectiveTo) &&
+      period.match(x.loginAt) &&
+      (!search || x.user?.toLowerCase().includes(search.toLowerCase()));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [sessions, roleF, effectiveFrom, effectiveTo, search, period.year, period.month]);
+  const sessionPage = usePaged(shownSessions);
+  const eventPage = usePaged(filtered);
+
+  // Delete (super admin only). A session row deletes its login and logout entries.
+  const delSessions = useLogDelete("User Log — Session History");
+  const delEvents = useLogDelete("User Log — Raw Events");
+  type Session = (typeof sessions)[number];
+  const sessionRow = (x: Session) => ({ key: x.loginId, ids: [x.loginId, ...(x.logoutId ? [x.logoutId] : [])] });
+  const eventRow = (l: AuditLog) => ({ key: l.id, ids: [l.id] });
+  const allSessionRows = useMemo(() => shownSessions.map(sessionRow), [shownSessions]);
+  const allEventRows = useMemo(() => filtered.map(eventRow), [filtered]);
+
+  // Which list the card shows. Ticked rows of the other list are cleared on switch.
+  const [view, setView] = useState<"sessions" | "events">("sessions");
+  const switchView = (v: "sessions" | "events") => {
+    if (v === view) return;
+    delSessions.clear(); delEvents.clear();
+    setView(v);
+  };
+
+  const handleSessionExport = () => {
+    const fmt = (t: string | null) => t ? new Date(t).toLocaleString("en-IN") : "—";
+    const headers = ["#", "User", "Role", "Login Time", "Logout Time", "Duration", "Status"];
+    const rows = shownSessions.map((x, i) => [
+      i + 1, `"${x.user}"`, x.role, `"${fmt(x.loginAt)}"`, `"${fmt(x.logoutAt)}"`,
+      x.duration >= 0 ? `"${formatDuration(x.duration)}"` : "—", x.logoutAt ? "Ended" : "Active",
+    ]);
+    const csv = [headers, ...rows].map(r => r.join(",")).join("\n");
+    const blob = new Blob([csv], { type: "text/csv" });
+    const url  = URL.createObjectURL(blob);
+    const a    = document.createElement("a");
+    a.href = url; a.download = `user-log-sessions-${period.fileTag}.csv`; a.click();
+    URL.revokeObjectURL(url);
+    toast({ title: "Sessions Exported", description: `${shownSessions.length} session${shownSessions.length !== 1 ? "s" : ""} exported.` });
+  };
+
   const handleExport = () => {
     const headers = ["#", "Timestamp", "User", "Role", "Action", "Details"];
     const rows = filtered.map((l, i) => [
       i + 1,
-      l.timestamp ? new Date(l.timestamp).toLocaleString("en-IN") : "—",
+      l.timestamp ? `"${new Date(l.timestamp).toLocaleString("en-IN")}"` : "—",
       `"${l.user}"`, l.role, l.action, `"${l.details ?? ""}"`,
     ]);
     const csv = [headers, ...rows].map(r => r.join(",")).join("\n");
     const blob = new Blob([csv], { type: "text/csv" });
     const url  = URL.createObjectURL(blob);
     const a    = document.createElement("a");
-    a.href = url; a.download = "user-log.csv"; a.click();
+    a.href = url; a.download = `user-log-events-${period.fileTag}.csv`; a.click();
     URL.revokeObjectURL(url);
     toast({ title: "User Log Exported", description: `${filtered.length} events exported.` });
   };
@@ -199,6 +266,7 @@ export default function UserLogPage() {
     <div className="flex flex-col min-h-screen bg-[#F5F7FA]">
       <SharedHeader title="User Log" />
       <main className="p-4 md:p-6 lg:p-8 space-y-6 animate-in fade-in duration-500 overflow-x-hidden">
+        <BackToReports />
 
         {/* Breadcrumb */}
         <div className="flex items-center text-xs text-muted-foreground gap-2">
@@ -215,7 +283,7 @@ export default function UserLogPage() {
         <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
           {[
             { label: "Total Events",  value: kpi.total,       color: "text-[#1E2A4A]",  bg: "bg-blue-100",   icon: History  },
-            { label: "Unique Users",  value: kpi.uniqueUsers, color: "text-purple-600", bg: "bg-purple-100", icon: Users    },
+            { label: "Users",         value: kpi.uniqueUsers, color: "text-purple-600", bg: "bg-purple-100", icon: Users    },
             { label: "Logins",        value: kpi.logins,      color: "text-green-600",  bg: "bg-green-100",  icon: LogIn    },
             { label: "Logouts",       value: kpi.logouts,     color: "text-slate-600",  bg: "bg-slate-100",  icon: LogOut   },
             { label: "Active Now",    value: kpi.activeNow,   color: "text-teal-600",   bg: "bg-teal-100",   icon: Wifi     },
@@ -297,141 +365,168 @@ export default function UserLogPage() {
                   </div>
                 </>
               )}
+
+              {/* Year + Month */}
+              <PeriodFilter period={period} className="h-9 text-sm" />
             </div>
           </CardContent>
         </Card>
 
-        {/* Session summary table */}
+        {/* Sessions / All Events — one card, two tabs */}
         <Card className="border-none shadow-sm overflow-hidden">
           <CardHeader className="bg-slate-50 border-b py-3 px-6 flex flex-row items-center justify-between gap-2 flex-wrap">
-            <CardTitle className="text-sm font-bold text-[#1E2A4A] flex items-center gap-2">
-              <Clock className="h-4 w-4 text-[#0D7C8F]" />
-              Session History
-              <span className="text-muted-foreground font-normal text-xs ml-1">
-                ({sessions.length} session{sessions.length !== 1 ? "s" : ""})
-              </span>
-            </CardTitle>
-          </CardHeader>
-          <div className="overflow-x-auto">
-            <Table>
-              <TableHeader className="bg-slate-50">
-                <TableRow>
-                  <TableHead>#</TableHead>
-                  <TableHead>User</TableHead>
-                  <TableHead>Role</TableHead>
-                  <TableHead>Login Time</TableHead>
-                  <TableHead>Logout Time</TableHead>
-                  <TableHead>Duration</TableHead>
-                  <TableHead>Status</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {loading ? (
-                  [...Array(4)].map((_, i) => (
-                    <TableRow key={i}>
-                      {[...Array(7)].map((__, j) => <TableCell key={j}><Skeleton className="h-4 w-full" /></TableCell>)}
-                    </TableRow>
-                  ))
-                ) : sessions.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={7} className="h-24 text-center text-muted-foreground text-sm">
-                      No sessions recorded yet. Events are logged automatically on login and logout.
-                    </TableCell>
-                  </TableRow>
-                ) : sessions.map((s, i) => (
-                  <TableRow key={i} className="hover:bg-slate-50/50">
-                    <TableCell className="text-xs text-muted-foreground">{i + 1}</TableCell>
-                    <TableCell className="font-semibold text-sm text-[#1E2A4A]">{s.user}</TableCell>
-                    <TableCell>
-                      <Badge className={cn("text-[10px]", ROLE_COLOR[s.role] ?? ROLE_FALLBACK_COLOR)}>{s.role}</Badge>
-                    </TableCell>
-                    <TableCell className="text-xs font-mono whitespace-nowrap">
-                      {s.loginAt ? new Date(s.loginAt).toLocaleString("en-IN", { dateStyle: "short", timeStyle: "medium" }) : "—"}
-                    </TableCell>
-                    <TableCell className="text-xs font-mono whitespace-nowrap text-muted-foreground">
-                      {s.logoutAt ? new Date(s.logoutAt).toLocaleString("en-IN", { dateStyle: "short", timeStyle: "medium" }) : "—"}
-                    </TableCell>
-                    <TableCell className="text-xs font-medium">
-                      {s.duration >= 0 ? formatDuration(s.duration) : "—"}
-                    </TableCell>
-                    <TableCell>
-                      {s.logoutAt
-                        ? <Badge className="bg-slate-100 text-slate-600 text-[10px] hover:bg-slate-100">Ended</Badge>
-                        : <Badge className="bg-green-100 text-green-700 text-[10px] hover:bg-green-100">Active</Badge>
-                      }
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
-        </Card>
-
-        {/* Raw event log */}
-        <Card className="border-none shadow-sm overflow-hidden">
-          <CardHeader className="bg-slate-50 border-b py-3 px-6 flex flex-row items-center justify-between gap-2 flex-wrap">
-            <CardTitle className="text-sm font-bold text-[#1E2A4A]">
-              Raw Events — {filtered.length}
-            </CardTitle>
+            <div className="inline-flex rounded-lg bg-white p-1 shadow-sm border" role="tablist">
+              {([
+                { key: "sessions", label: "Sessions",   count: shownSessions.length, icon: Clock },
+                { key: "events",   label: "All Events", count: filtered.length,      icon: ListIcon },
+              ] as const).map(t => {
+                const Icon = t.icon;
+                const on = view === t.key;
+                return (
+                  <button key={t.key} type="button" role="tab" aria-selected={on}
+                    onClick={() => switchView(t.key)}
+                    className={cn("flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors",
+                      on ? "bg-[#1E2A4A] text-white" : "text-[#1E2A4A] hover:bg-[#0D7C8F]/10")}>
+                    <Icon className="h-3.5 w-3.5" />
+                    {t.label}
+                    <span className={cn("rounded-full px-1.5 text-[10px]", on ? "bg-white/20" : "bg-slate-100 text-muted-foreground")}>{t.count}</span>
+                  </button>
+                );
+              })}
+            </div>
             <Button
               size="sm" className="h-8 bg-[#1E2A4A] hover:bg-[#0D7C8F] gap-1.5"
-              onClick={handleExport}
-              disabled={loading || filtered.length === 0}
+              onClick={view === "sessions" ? handleSessionExport : handleExport}
+              disabled={loading || (view === "sessions" ? shownSessions.length === 0 : filtered.length === 0)}
             >
               <Download className="h-3.5 w-3.5" /> Export CSV
             </Button>
           </CardHeader>
-          <div className="overflow-x-auto">
-            <Table>
-              <TableHeader className="bg-slate-50">
-                <TableRow>
-                  <TableHead>#</TableHead>
-                  <TableHead>Timestamp</TableHead>
-                  <TableHead>User</TableHead>
-                  <TableHead>Role</TableHead>
-                  <TableHead>Action</TableHead>
-                  <TableHead>Details</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {loading ? (
-                  [...Array(5)].map((_, i) => (
-                    <TableRow key={i}>
-                      {[...Array(6)].map((__, j) => <TableCell key={j}><Skeleton className="h-4 w-full" /></TableCell>)}
-                    </TableRow>
-                  ))
-                ) : filtered.length === 0 ? (
+          {view === "sessions" ? (
+            <>
+              <BulkDeleteBar ctl={delSessions} filteredRows={allSessionRows} noun="session" />
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader className="bg-slate-50">
                   <TableRow>
-                    <TableCell colSpan={6} className="h-24 text-center text-muted-foreground text-sm">
-                      No events match the current filters.
-                    </TableCell>
+                    {delSessions.allowed && <TableHead className="w-8"><SelectAllBox ctl={delSessions} rows={sessionPage.items.map(sessionRow)} /></TableHead>}
+                    <TableHead>#</TableHead>
+                    <TableHead>User</TableHead>
+                    <TableHead>Role</TableHead>
+                    <TableHead>Login Time</TableHead>
+                    <TableHead>Logout Time</TableHead>
+                    <TableHead>Duration</TableHead>
+                    <TableHead>Status</TableHead>
+                    {delSessions.allowed && <TableHead className="w-10" />}
                   </TableRow>
-                ) : filtered.map((l, i) => (
-                  <TableRow key={l.id} className="hover:bg-slate-50/50">
-                    <TableCell className="text-xs text-muted-foreground">{i + 1}</TableCell>
-                    <TableCell className="text-xs font-mono whitespace-nowrap">
-                      {l.timestamp ? new Date(l.timestamp).toLocaleString("en-IN", { dateStyle: "short", timeStyle: "medium" }) : "—"}
-                    </TableCell>
-                    <TableCell className="font-semibold text-sm text-[#1E2A4A]">{l.user}</TableCell>
-                    <TableCell>
-                      <Badge className={cn("text-[10px]", ROLE_COLOR[l.role] ?? ROLE_FALLBACK_COLOR)}>{l.role}</Badge>
-                    </TableCell>
-                    <TableCell>
-                      <Badge className={cn("text-[10px]", l.action === "Login"
-                        ? "bg-green-100 text-green-700 hover:bg-green-200 hover:text-green-800"
-                        : "bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-800")}>
-                        {l.action}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">{l.details ?? "—"}</TableCell>
+                </TableHeader>
+                <TableBody>
+                  {loading ? (
+                    [...Array(4)].map((_, i) => (
+                      <TableRow key={i}>
+                        {[...Array(delSessions.allowed ? 9 : 7)].map((__, j) => <TableCell key={j}><Skeleton className="h-4 w-full" /></TableCell>)}
+                      </TableRow>
+                    ))
+                  ) : shownSessions.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={delSessions.allowed ? 9 : 7} className="h-24 text-center text-muted-foreground text-sm">
+                        No sessions recorded yet. Events are logged automatically on login and logout.
+                      </TableCell>
+                    </TableRow>
+                  ) : sessionPage.items.map((s, i) => (
+                    <TableRow key={s.loginId || sessionPage.start + i} className="hover:bg-slate-50/50">
+                      {delSessions.allowed && <TableCell><RowBox ctl={delSessions} row={sessionRow(s)} /></TableCell>}
+                      <TableCell className="text-xs text-muted-foreground">{sessionPage.start + i + 1}</TableCell>
+                      <TableCell className="font-semibold text-sm text-[#1E2A4A]">{s.user}</TableCell>
+                      <TableCell>
+                        <Badge className={cn("text-[10px]", ROLE_COLOR[s.role] ?? ROLE_FALLBACK_COLOR)}>{s.role}</Badge>
+                      </TableCell>
+                      <TableCell className="text-xs font-mono whitespace-nowrap">
+                        {s.loginAt ? new Date(s.loginAt).toLocaleString("en-IN", { dateStyle: "short", timeStyle: "medium" }) : "—"}
+                      </TableCell>
+                      <TableCell className="text-xs font-mono whitespace-nowrap text-muted-foreground">
+                        {s.logoutAt ? new Date(s.logoutAt).toLocaleString("en-IN", { dateStyle: "short", timeStyle: "medium" }) : "—"}
+                      </TableCell>
+                      <TableCell className="text-xs font-medium">
+                        {s.duration >= 0 ? formatDuration(s.duration) : "—"}
+                      </TableCell>
+                      <TableCell>
+                        {s.logoutAt
+                          ? <Badge className="bg-slate-100 text-slate-600 text-[10px] hover:bg-slate-100">Ended</Badge>
+                          : <Badge className="bg-green-100 text-green-700 text-[10px] hover:bg-green-100">Active</Badge>
+                        }
+                      </TableCell>
+                      {delSessions.allowed && <TableCell className="text-right"><RowDeleteButton ctl={delSessions} row={sessionRow(s)} label="this session (its login and logout entries)" /></TableCell>}
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+              <TablePager pager={sessionPage} label="sessions" />
+            </>
+          ) : (
+            <>
+              <BulkDeleteBar ctl={delEvents} filteredRows={allEventRows} noun="entry" />
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader className="bg-slate-50">
+                  <TableRow>
+                    {delEvents.allowed && <TableHead className="w-8"><SelectAllBox ctl={delEvents} rows={eventPage.items.map(eventRow)} /></TableHead>}
+                    <TableHead>#</TableHead>
+                    <TableHead>Timestamp</TableHead>
+                    <TableHead>User</TableHead>
+                    <TableHead>Role</TableHead>
+                    <TableHead>Action</TableHead>
+                    <TableHead>Details</TableHead>
+                    {delEvents.allowed && <TableHead className="w-10" />}
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
+                </TableHeader>
+                <TableBody>
+                  {loading ? (
+                    [...Array(5)].map((_, i) => (
+                      <TableRow key={i}>
+                        {[...Array(delEvents.allowed ? 8 : 6)].map((__, j) => <TableCell key={j}><Skeleton className="h-4 w-full" /></TableCell>)}
+                      </TableRow>
+                    ))
+                  ) : filtered.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={delEvents.allowed ? 8 : 6} className="h-24 text-center text-muted-foreground text-sm">
+                        No events match the current filters.
+                      </TableCell>
+                    </TableRow>
+                  ) : eventPage.items.map((l, i) => (
+                    <TableRow key={l.id} className="hover:bg-slate-50/50">
+                      {delEvents.allowed && <TableCell><RowBox ctl={delEvents} row={eventRow(l)} /></TableCell>}
+                      <TableCell className="text-xs text-muted-foreground">{eventPage.start + i + 1}</TableCell>
+                      <TableCell className="text-xs font-mono whitespace-nowrap">
+                        {l.timestamp ? new Date(l.timestamp).toLocaleString("en-IN", { dateStyle: "short", timeStyle: "medium" }) : "—"}
+                      </TableCell>
+                      <TableCell className="font-semibold text-sm text-[#1E2A4A]">{l.user}</TableCell>
+                      <TableCell>
+                        <Badge className={cn("text-[10px]", ROLE_COLOR[l.role] ?? ROLE_FALLBACK_COLOR)}>{l.role}</Badge>
+                      </TableCell>
+                      <TableCell>
+                        <Badge className={cn("text-[10px]", l.action === "Login"
+                          ? "bg-green-100 text-green-700 hover:bg-green-200 hover:text-green-800"
+                          : "bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-800")}>
+                          {l.action}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-xs text-muted-foreground">{l.details ?? "—"}</TableCell>
+                      {delEvents.allowed && <TableCell className="text-right"><RowDeleteButton ctl={delEvents} row={eventRow(l)} label="this entry" /></TableCell>}
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+              <TablePager pager={eventPage} label="events" />
+            </>
+          )}
         </Card>
 
       </main>
+      <ConfirmLogDelete ctl={delSessions} />
+      <ConfirmLogDelete ctl={delEvents} />
     </div>
   );
 }

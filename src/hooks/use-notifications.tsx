@@ -13,11 +13,14 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { feeBalance, linkFees } from "@/lib/feeStudents";
 import { useAuth } from "@/lib/auth-context";
 import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "./useFirestoreCollection";
+import { lessonPlanAlerts, type PlanForAlert } from "@/lib/lessonPlanFlow";
+import { findStaffByEmail } from "@/lib/teacherSetup";
 
-export type NotificationKind = "followup" | "fee" | "lead";
+export type NotificationKind = "followup" | "fee" | "lead" | "lessonPlan";
 export type NotificationSeverity = "urgent" | "warning" | "info";
 
 export interface AppNotification {
@@ -48,6 +51,9 @@ interface EnquiryDoc {
 
 interface FeeDoc {
   id: string;
+  studentId?: string;
+  totalFee?: number;
+  amountPaid?: number;
   studentName?: string;
   name?: string;
   class?: string;
@@ -153,6 +159,16 @@ export function useNotifications(): UseNotificationsResult {
     useFirestoreCollection<EnquiryDoc>("enquiries", currentBranch);
   const { data: fees, loading: feesLoading } =
     useFirestoreCollection<FeeDoc>("fees", currentBranch);
+  // Fee alerts only for students on the All Students list — never a removed student's (lib/feeStudents).
+  const { data: feeStudents, loading: feeStudentsLoading } =
+    useFirestoreCollection<{ id: string; name?: string }>("students", currentBranch);
+
+  // Lesson plan approvals: admins hear about plans waiting; teachers about theirs being reviewed.
+  const isStaffUser = !!user && user.role !== "student";
+  const { data: lessonPlans, loading: plansLoading } =
+    useFirestoreCollection<PlanForAlert>("lessonPlans", isStaffUser ? currentBranch : null);
+  const { data: staffList } =
+    useFirestoreCollection<{ id: string; name: string; email?: string }>("staff", user?.role === "teacher" ? currentBranch : null);
 
   const [readIds, setReadIds] = useState<string[]>([]);
 
@@ -195,8 +211,8 @@ export function useNotifications(): UseNotificationsResult {
       });
 
     // 2. Fee dues past their due date.
-    fees
-      .map((fee) => ({ fee, dueKey: toDateKey(fee.dueDate), balance: toNumber(fee.balance) }))
+    linkFees(fees, feeStudents)
+      .map(({ fee, student: st }) => ({ fee: { ...fee, studentName: st.name || fee.studentName } as FeeDoc, dueKey: toDateKey(fee.dueDate), balance: feeBalance(fee) }))
       .filter(
         (entry): entry is { fee: FeeDoc; dueKey: string; balance: number } =>
           entry.balance > 0 && entry.dueKey !== null && entry.dueKey < todayKey
@@ -211,7 +227,7 @@ export function useNotifications(): UseNotificationsResult {
           severity: "urgent",
           title: "Fee payment overdue",
           description: `${student} — ${fmtAmount(balance)} pending since ${dueKey}`,
-          href: "/admin/fees/balance",
+          href: "/admin/fees/collect",
           timestamp: -dateKeyToMillis(dueKey),
         });
       });
@@ -229,27 +245,33 @@ export function useNotifications(): UseNotificationsResult {
           id: `lead:${lead.id}`,
           kind: "lead",
           severity: "info",
-          title: "New enquiry received",
+          title: "New lead received",
           description: `${lead.name}${lead.classInterested ? ` — ${lead.classInterested}` : ""}`,
           href: `/admin/leads/${lead.id}`,
           timestamp: toMillis(lead.createdAt) ?? 0,
         });
       });
 
+    // 4. Lesson plans waiting for approval (admins) / approved or sent back (teacher's own).
+    const me = user?.role === "teacher" ? findStaffByEmail(staffList, user.email) : null;
+    lessonPlanAlerts(lessonPlans, { uid: user?.uid, role: user?.role, staffId: me?.id, staffName: me?.name })
+      .slice(0, MAX_PER_SOURCE)
+      .forEach(a => items.push({ ...a, kind: "lessonPlan" }));
+
     return items;
-  }, [enquiries, fees]);
+  }, [enquiries, fees, feeStudents, lessonPlans, staffList, user]);
 
   // Drop read-ids whose alert has since resolved, so the stored list tracks the
   // live feed instead of growing without bound.
   useEffect(() => {
-    if (enquiriesLoading || feesLoading || readIds.length === 0) return;
+    if (enquiriesLoading || feesLoading || feeStudentsLoading || plansLoading || readIds.length === 0) return;
     const live = new Set(derived.map((n) => n.id));
     const pruned = readIds.filter((id) => live.has(id));
     if (pruned.length !== readIds.length) {
       setReadIds(pruned);
       saveReadIds(uid, pruned);
     }
-  }, [derived, readIds, uid, enquiriesLoading, feesLoading]);
+  }, [derived, readIds, uid, enquiriesLoading, feesLoading, feeStudentsLoading, plansLoading]);
 
   const notifications = useMemo<AppNotification[]>(() => {
     const read = new Set(readIds);
@@ -285,7 +307,7 @@ export function useNotifications(): UseNotificationsResult {
   return {
     notifications,
     unreadCount: notifications.filter((n) => !n.read).length,
-    loading: enquiriesLoading || feesLoading,
+    loading: enquiriesLoading || feesLoading || feeStudentsLoading,
     markAsRead,
     markAllAsRead,
   };

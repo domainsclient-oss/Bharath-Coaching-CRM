@@ -1,9 +1,9 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { doc, writeBatch } from "firebase/firestore";
-import { ChevronRight, Eye, Loader2, Pencil, Search, Trash2, X } from "lucide-react";
+import { ChevronRight, Eye, Loader2, Pencil, Printer, Search, Trash2, X } from "lucide-react";
 import { SharedHeader } from "@/components/layout/shared-header";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -20,9 +20,12 @@ import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { toast } from "@/hooks/use-toast";
 import { classNumberOf } from "@/config/academics";
-import { GradeBadge, MarkListRow, SubjectMark, summarise, toSubjectMark } from "./markList";
+import { MarkListRow, SubjectMark, summarise, toSubjectMark } from "./markList";
 import MarkListDialog from "./MarkListDialog";
 import EditMarksDialog from "./EditMarksDialog";
+import { MARK_PRINT_CSS, MarkListBody, MarkListHeader, printElement } from "./MarkListSheet";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { logAuditAuto } from "@/lib/auditLogger";
 
 export default function StudentMarkListPage() {
   const { currentBranch } = useBranch();
@@ -63,6 +66,7 @@ export default function StudentMarkListPage() {
         name: student?.name ?? r.sample.studentName ?? "—",
         classNumber: classNumberOf(rawClass) || String(rawClass ?? ""),
         rollNo: student?.rollNo ? String(student.rollNo) : "",
+        board: String(student?.board ?? r.sample.board ?? "").trim(),
         exam: summarise(r.examKey, r.examName, r.subjects),
       };
     })
@@ -75,10 +79,71 @@ export default function StudentMarkListPage() {
   const editRow = editKey ? rowByKey.get(editKey) ?? null : null;
   const deleteRow = deleteKey ? rowByKey.get(deleteKey) ?? null : null;
 
+  // ── Filters: search + exam + class + subject ───────────────────────────────
+  const [examFilter, setExamFilter] = useState("All");
+  const [classFilter, setClassFilter] = useState("All");
+  const [boardFilter, setBoardFilter] = useState("All");
+  const [subjectFilter, setSubjectFilter] = useState("All");
+  // One student only — opened from a student profile's "View full marks" (?studentId=).
+  const [onlyStudent, setOnlyStudent] = useState("");
+  useEffect(() => { setOnlyStudent(new URLSearchParams(window.location.search).get("studentId") ?? ""); }, []);
+
+  const examOptions = useMemo(() => {
+    const m = new Map<string, string>();
+    rows.forEach(r => m.set(r.exam.key, r.exam.name));
+    return Array.from(m, ([key, name]) => ({ key, name })).sort((a, b) => a.name.localeCompare(b.name));
+  }, [rows]);
+  const boardOptions = useMemo(
+    () => Array.from(new Set(rows.map(r => r.board).filter(Boolean))).sort(),
+    [rows],
+  );
+  const classOptions = useMemo(
+    () => Array.from(new Set(rows.map(r => r.classNumber).filter(Boolean)))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true })),
+    [rows],
+  );
+  // Subjects offered for the chosen exam / class, so every option has marks behind it.
+  const subjectOptions = useMemo(() => {
+    const set = new Set<string>();
+    rows.forEach(r => {
+      if (examFilter !== "All" && r.exam.key !== examFilter) return;
+      if (classFilter !== "All" && r.classNumber !== classFilter) return;
+      if (boardFilter !== "All" && r.board !== boardFilter) return;
+      r.exam.subjects.forEach(s => s.subject && s.subject !== "—" && set.add(s.subject));
+    });
+    return Array.from(set).sort();
+  }, [rows, examFilter, classFilter, boardFilter]);
+
   const query = search.trim().toLowerCase();
-  const visible = query
-    ? rows.filter(r => r.name.toLowerCase().includes(query) || r.exam.name.toLowerCase().includes(query))
-    : rows;
+  // With a subject chosen, each row (and its printout) shows just that subject.
+  const visible = useMemo(() => rows
+    .filter(r =>
+      (!onlyStudent || r.studentId === onlyStudent) &&
+      (!query || r.name.toLowerCase().includes(query) || r.exam.name.toLowerCase().includes(query)) &&
+      (examFilter === "All" || r.exam.key === examFilter) &&
+      (classFilter === "All" || r.classNumber === classFilter) &&
+      (boardFilter === "All" || r.board === boardFilter) &&
+      (subjectFilter === "All" || r.exam.subjects.some(s => s.subject === subjectFilter)))
+    .map(r => subjectFilter === "All" ? r : {
+      ...r,
+      exam: summarise(r.exam.key, r.exam.name, r.exam.subjects.filter(s => s.subject === subjectFilter)),
+    }),
+  [rows, query, examFilter, classFilter, boardFilter, subjectFilter, onlyStudent]);
+
+  const filtersActive = !!query || examFilter !== "All" || classFilter !== "All" || boardFilter !== "All" || subjectFilter !== "All";
+  const clearFilters = () => { setSearch(""); setExamFilter("All"); setClassFilter("All"); setBoardFilter("All"); setSubjectFilter("All"); setOnlyStudent(""); };
+
+  // ── Bulk print: one mark list per student, each on its own sheet ───────────
+  // The sheets are only rendered while printing, then removed again.
+  const [bulkPrinting, setBulkPrinting] = useState(false);
+  useEffect(() => {
+    if (!bulkPrinting) return;
+    const done = () => setBulkPrinting(false);
+    window.addEventListener("afterprint", done);
+    const el = document.getElementById("bulk-mark-lists");
+    if (el) printElement(el); else done();
+    return () => window.removeEventListener("afterprint", done);
+  }, [bulkPrinting]);
 
   const confirmDelete = async () => {
     if (!deleteRow) return;
@@ -87,6 +152,9 @@ export default function StudentMarkListPage() {
       const batch = writeBatch(db);
       deleteRow.exam.subjects.forEach(s => batch.delete(doc(db, "marks", s.id)));
       await batch.commit();
+      logAuditAuto("Delete", "marks",
+        `Deleted marks: "${deleteRow.name}" — ${deleteRow.exam.name} (${deleteRow.exam.subjects.length} subject${deleteRow.exam.subjects.length !== 1 ? "s" : ""})`,
+        { severity: "Warning" });
       toast({
         title: "Marks Deleted",
         description: `${deleteRow.name}'s marks for ${deleteRow.exam.name} were deleted.`,
@@ -116,18 +184,40 @@ export default function StudentMarkListPage() {
 
         <div className="flex items-center justify-between flex-wrap gap-3">
           <h2 className="text-2xl font-bold text-[#1E2A4A]">Student Mark List</h2>
-          {!marksLoading && (
-            <span className="text-sm text-muted-foreground">
-              {visible.length} {visible.length === 1 ? "record" : "records"}
-            </span>
-          )}
+          <div className="flex items-center gap-3">
+            {!marksLoading && (
+              <span className="text-sm text-muted-foreground">
+                {visible.length} {visible.length === 1 ? "record" : "records"}
+              </span>
+            )}
+            <Button
+              className="bg-[#1E2A4A] hover:bg-[#0D7C8F] gap-2"
+              onClick={() => setBulkPrinting(true)}
+              disabled={marksLoading || visible.length === 0 || bulkPrinting}
+              title="Print a mark list for every record shown, one per sheet"
+            >
+              {bulkPrinting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Printer className="h-4 w-4" />}
+              Print All ({visible.length})
+            </Button>
+          </div>
         </div>
 
-        {/* Search */}
+        {/* Opened for one student: say so, with a way back to everyone */}
+        {onlyStudent && (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[#0D7C8F]/30 bg-[#0D7C8F]/5 px-4 py-2 text-sm text-[#1E2A4A]">
+            <span className="font-medium">Showing:</span>
+            <span>{rows.find(r => r.studentId === onlyStudent)?.name ?? "one student"} only</span>
+            <Button variant="ghost" size="sm" className="ml-auto h-7" onClick={() => setOnlyStudent("")}>Show all students</Button>
+          </div>
+        )}
+
+        {/* Search + filters */}
         <Card className="border-none shadow-sm">
           <CardContent className="p-4">
+            <div className="flex flex-wrap items-end gap-3">
+            <div className="flex-1 min-w-[220px] max-w-md">
             <p className="text-xs font-bold uppercase text-muted-foreground mb-1.5">Search</p>
-            <div className="relative max-w-md">
+            <div className="relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
               <Input
                 autoCapitalize="off"
@@ -147,6 +237,52 @@ export default function StudentMarkListPage() {
                 </button>
               )}
             </div>
+            </div>
+
+            <div>
+              <p className="text-xs font-bold uppercase text-muted-foreground mb-1.5">Exam</p>
+              <Select value={examFilter} onValueChange={v => { setExamFilter(v); setSubjectFilter("All"); }}>
+                <SelectTrigger className="w-48"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="All">All Exams</SelectItem>
+                  {examOptions.map(e => <SelectItem key={e.key} value={e.key}>{e.name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <p className="text-xs font-bold uppercase text-muted-foreground mb-1.5">Class</p>
+              <Select value={classFilter} onValueChange={v => { setClassFilter(v); setSubjectFilter("All"); }}>
+                <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="All">All Classes</SelectItem>
+                  {classOptions.map(c => <SelectItem key={c} value={c}>Class {c}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <p className="text-xs font-bold uppercase text-muted-foreground mb-1.5">Board</p>
+              <Select value={boardFilter} onValueChange={v => { setBoardFilter(v); setSubjectFilter("All"); }}>
+                <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="All">All Boards</SelectItem>
+                  {boardOptions.map(b => <SelectItem key={b} value={b}>{b}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <p className="text-xs font-bold uppercase text-muted-foreground mb-1.5">Subject</p>
+              <Select value={subjectFilter} onValueChange={setSubjectFilter}>
+                <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="All">All Subjects</SelectItem>
+                  {subjectOptions.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            {filtersActive && (
+              <Button variant="outline" onClick={clearFilters}>Clear</Button>
+            )}
+            </div>
           </CardContent>
         </Card>
 
@@ -159,7 +295,6 @@ export default function StudentMarkListPage() {
                   <TableHead>Student Name</TableHead>
                   <TableHead>Class</TableHead>
                   <TableHead>Roll No</TableHead>
-                  <TableHead className="text-center">Grade</TableHead>
                   <TableHead className="text-right">Total Marks</TableHead>
                   <TableHead className="text-center">Actions</TableHead>
                 </TableRow>
@@ -167,15 +302,15 @@ export default function StudentMarkListPage() {
               <TableBody>
                 {marksLoading ? (
                   <TableRow>
-                    <TableCell colSpan={7} className="h-32 text-center text-muted-foreground text-sm">
+                    <TableCell colSpan={6} className="h-32 text-center text-muted-foreground text-sm">
                       Loading marks...
                     </TableCell>
                   </TableRow>
                 ) : visible.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={7} className="h-32 text-center text-muted-foreground text-sm">
-                      {query
-                        ? `No marks found matching "${search.trim()}".`
+                    <TableCell colSpan={6} className="h-32 text-center text-muted-foreground text-sm">
+                      {filtersActive
+                        ? "No marks found for these filters."
                         : "No marks have been saved yet. Enter marks in Mark Entry to see them here."}
                     </TableCell>
                   </TableRow>
@@ -185,7 +320,6 @@ export default function StudentMarkListPage() {
                     <TableCell className="font-medium">{row.name}</TableCell>
                     <TableCell>{row.classNumber ? `Class ${row.classNumber}` : "—"}</TableCell>
                     <TableCell>{row.rollNo || "—"}</TableCell>
-                    <TableCell className="text-center"><GradeBadge grade={row.exam.grade} /></TableCell>
                     <TableCell className="text-right font-bold text-[#1E2A4A] whitespace-nowrap">
                       {row.exam.totalObtained} / {row.exam.totalMax}
                     </TableCell>
@@ -228,6 +362,19 @@ export default function StudentMarkListPage() {
         </Card>
 
       </main>
+
+      <style>{MARK_PRINT_CSS}</style>
+      {/* Bulk print sheets — rendered only while printing, never shown on screen */}
+      {bulkPrinting && (
+        <div id="bulk-mark-lists" className="hidden print:block">
+          {visible.map(row => (
+            <div key={row.key} className="mark-sheet-page bg-white">
+              <MarkListHeader title={<p className="text-sm font-semibold tracking-wide text-blue-100">STUDENT MARK LIST</p>} />
+              <MarkListBody row={row} />
+            </div>
+          ))}
+        </div>
+      )}
 
       <MarkListDialog row={viewRow} onClose={() => setViewKey(null)} />
 

@@ -1,9 +1,11 @@
 
 "use client";
 
-import { CLASSES, classLabel, classNumberOf, subjectsForClass, batchTimingsFor } from "@/config/academics";
+import { CLASSES, classLabel, classNumberOf, batchTimingsFor } from "@/config/academics";
+import { batchFieldLabel, useBatchSubjects } from "@/hooks/useBatchSubjects";
+import { useClassSubjects } from "@/hooks/use-class-subjects";
 import { BOARDS } from "@/config/boards";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   User,
@@ -48,9 +50,42 @@ import { useBranch } from "@/context/BranchContext";
 import { cn } from "@/lib/utils";
 import { updateDocument } from "@/services/firestoreService";
 import { addStudentWithAppNo } from "@/lib/appNumber";
-import { storage } from "@/config/firebase";
-import { ref, uploadBytesResumable, getDownloadURL } from "firebase/storage";
 import { useRef } from "react";
+import { academicYearOf } from "@/config/academicYear";
+import { ensureFeeRecordForStudent, feeRecordsOf, syncFeeRecordFromStudent } from "@/lib/studentFees";
+import { chargeAdmissionItem, useAdmissionItems, type AdmissionItemCharge } from "@/lib/admissionItems";
+import { batchNumbersFor, classBatchLabel, cleanClassBatch, hasClassBatches } from "@/lib/classBatches";
+import { STANDARD_TIMETABLES, WEEK_DAYS, batchTimetableDocId, timeRange, type StandardTimetableDoc } from "@/lib/standardTimetable";
+import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
+
+/**
+ * Shrinks a photo to fit within PHOTO_MAX_PX and returns it as a JPEG data URL.
+ * The result (~20–30 KB) is stored directly on the student document, so no
+ * Firebase Storage bucket is needed and it stays well under Firestore's 1 MB
+ * document limit. 300 px prints a 35 mm passport photo at ~220 dpi — sharp enough.
+ */
+const PHOTO_MAX_PX = 300;
+function compressPhoto(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const scale  = Math.min(1, PHOTO_MAX_PX / Math.max(img.width, img.height));
+      const canvas = document.createElement("canvas");
+      canvas.width  = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      const ctx = canvas.getContext("2d");
+      if (!ctx) { URL.revokeObjectURL(objectUrl); reject(new Error("Canvas not supported")); return; }
+      ctx.fillStyle = "#fff"; // transparent PNGs become white, not black, as JPEG
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(objectUrl);
+      resolve(canvas.toDataURL("image/jpeg", 0.8));
+    };
+    img.onerror = () => { URL.revokeObjectURL(objectUrl); reject(new Error("Could not read image")); };
+    img.src = objectUrl;
+  });
+}
 
 const STEPS = [
   { id: 1, name: "Personal", icon: User },
@@ -63,9 +98,14 @@ const STEPS = [
 interface StudentFormProps {
   initialData?: any;
   isEdit?: boolean;
+  /** Add Student from a lead ("Convert to Student"): the lead's id — the student is linked to it and the lead marked Admitted */
+  leadId?: string;
 }
 
-export function StudentForm({ initialData, isEdit = false }: StudentFormProps) {
+/** Today as local YYYY-MM-DD. */
+const localDateKeyNow = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+
+export function StudentForm({ initialData, isEdit = false, leadId }: StudentFormProps) {
   const router = useRouter();
   useAuth();
   const { currentBranch } = useBranch();
@@ -78,6 +118,8 @@ export function StudentForm({ initialData, isEdit = false }: StudentFormProps) {
     school: "", class: "", board: "CBSE", medium: "English",
     subjects: [] as string[], mode: "Offline",
     batchTimings: {} as Record<string, string>,
+    /** Class 10 only: "1" | "2" | "3" */
+    classBatch: "",
     feeType: "Standard", totalFee: "", installmentPlan: "Full", firstDueDate: "",
     installmentDates: [] as string[]
   };
@@ -91,6 +133,7 @@ export function StudentForm({ initialData, isEdit = false }: StudentFormProps) {
     // Ensure subjects is always an array
     subjects: Array.isArray(initialData?.subjects) ? initialData.subjects : [],
     batchTimings: { ...(initialData?.batchTimings ?? {}) },
+    classBatch: cleanClassBatch(initialData?.classBatch),
     installmentPlan: initialData?.installmentPlan ?? initialData?.instalmentPlan ?? "Full",
     // Older records only kept the first due date
     installmentDates: Array.isArray(initialData?.installmentDates)
@@ -110,7 +153,54 @@ export function StudentForm({ initialData, isEdit = false }: StudentFormProps) {
   const classFee: number | undefined = keepsSavedFee
     ? Number(initialData.totalFee)
     : classFees[classNumberOf(formData.class)];
-  const totalFee = isStandardFee ? (classFee ?? 0) : Number(formData.totalFee) || 0;
+  // The Standard fee can be changed for this student on Add and Edit (e.g. a concession).
+  // "" = use the fee above (saved / class fee); reset when the class changes.
+  const [feeOverride, setFeeOverride] = useState("");
+  const [lastClass, setLastClass] = useState(formData.class);
+  if (lastClass !== formData.class) { setLastClass(formData.class); setFeeOverride(""); }
+  const standardFee = feeOverride !== "" ? Number(feeOverride) || 0 : classFee;
+  const totalFee = isStandardFee ? (standardFee ?? 0) : Number(formData.totalFee) || 0;
+
+  // Items given on admission (Inventory → Add Item, "Give on admission"): each its own fee.
+  const { items: admissionItems } = useAdmissionItems(currentBranch);
+  // Unticked items (id → false). New student: all ticked; Edit: none, so nobody is charged by accident.
+  const [itemPick, setItemPick] = useState<Record<string, boolean>>({});
+  const isPicked = (id: string) => itemPick[id] ?? !isEdit;
+  // Edit: items already charged to this student (by inventory item id) — never added twice.
+  const [chargedItems, setChargedItems] = useState<Map<string, { total: number; paid: number }>>(new Map());
+  const [chargedChecked, setChargedChecked] = useState(!isEdit);
+  useEffect(() => {
+    if (!isEdit || !initialData?.id || !currentBranch) return;
+    feeRecordsOf(initialData.id, currentBranch)
+      .then(recs => {
+        const map = new Map<string, { total: number; paid: number }>();
+        (recs as Array<{ inventoryItemId?: string; totalFee?: number; amountPaid?: number }>).forEach(r => {
+          if (!r.inventoryItemId) return;
+          const prev = map.get(r.inventoryItemId) ?? { total: 0, paid: 0 };
+          map.set(r.inventoryItemId, { total: prev.total + (Number(r.totalFee) || 0), paid: prev.paid + (Number(r.amountPaid) || 0) });
+        });
+        setChargedItems(map);
+      })
+      .catch(() => setChargedItems(new Map()))
+      .finally(() => setChargedChecked(true));
+  }, [isEdit, initialData?.id, currentBranch]);
+  // Ticked items not yet charged — added on save.
+  const newItems = chargedChecked ? admissionItems.filter(i => isPicked(i.id) && !chargedItems.has(i.id)) : [];
+  const itemsFee = newItems.reduce((s, i) => s + (Number(i.price) || 0), 0);
+  const chargedFee = admissionItems.reduce((s, i) => s + (chargedItems.get(i.id)?.total ?? 0), 0);
+  /** Charge the ticked items to a student; the names that failed. */
+  const chargeNewItems = async (studentId: string, dueDate: string) => {
+    const done: AdmissionItemCharge[] = [], failed: string[] = [];
+    for (const item of newItems) {
+      try {
+        done.push(await chargeAdmissionItem({
+          studentId, studentName: formData.name, class: formData.class, board: formData.board,
+          subjects: formData.subjects, feeType: formData.feeType, dueDate, branchId: currentBranch ?? "",
+        }, item));
+      } catch (err) { console.error("[admission item]", item.name, err); failed.push(item.name); }
+    }
+    return { done, failed };
+  };
 
   // "Full" is a single payment; "3 Installments" → 3 due dates
   const installmentCount = formData.installmentPlan === "Full"
@@ -128,68 +218,37 @@ export function StudentForm({ initialData, isEdit = false }: StudentFormProps) {
 
   // ── Photo upload state ──────────────────────────────────────────────────
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [photoFile, setPhotoFile]       = useState<File | null>(null);
-  const [photoPreview, setPhotoPreview] = useState<string | null>(initialData?.photo ?? null);
-  const [uploadProgress, setUploadProgress] = useState<number>(0); // 0-100
+  // The photo as saved on the student: a compressed data URL (or an older
+  // Storage URL for students saved before). Also used as the preview.
+  const [photo, setPhoto] = useState<string | null>(initialData?.photo || null);
 
-  const handlePhotoSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    // Validate: image only, max 5 MB
+  const acceptPhoto = async (file: File) => {
+    // Validate: image only, max 20 MB (it is compressed to ~25 KB before saving)
     if (!file.type.startsWith("image/")) {
       toast({ variant: "destructive", title: "Invalid file", description: "Please select an image file (JPG, PNG, etc.)" });
       return;
     }
-    if (file.size > 5 * 1024 * 1024) {
-      toast({ variant: "destructive", title: "File too large", description: "Photo must be under 5 MB." });
+    if (file.size > 20 * 1024 * 1024) {
+      toast({ variant: "destructive", title: "File too large", description: "Photo must be under 20 MB." });
       return;
     }
+    try {
+      setPhoto(await compressPhoto(file));
+    } catch {
+      toast({ variant: "destructive", title: "Invalid photo", description: "This image could not be read. Please try another photo." });
+    }
+  };
 
-    setPhotoFile(file);
-    setPhotoPreview(URL.createObjectURL(file));
+  const handlePhotoSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // let the same file be picked again after removing it
+    if (file) acceptPhoto(file);
   };
 
   const handlePhotoDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     const file = e.dataTransfer.files?.[0];
-    if (!file) return;
-    // Reuse the same validation by creating a synthetic change event
-    const dt = new DataTransfer();
-    dt.items.add(file);
-    if (fileInputRef.current) {
-      fileInputRef.current.files = dt.files;
-      fileInputRef.current.dispatchEvent(new Event("change", { bubbles: true }));
-    }
-  };
-
-  /**
-   * Uploads photo to Firebase Storage in the background AFTER the student
-   * is already saved. Patches the Firestore doc once the URL is ready.
-   * Never blocks the main save flow.
-   */
-  const uploadPhotoInBackground = (docId: string) => {
-    if (!photoFile) return;
-
-    const ext        = photoFile.name.split(".").pop() ?? "jpg";
-    const path       = `students/${docId}/photo.${ext}`;
-    const storageRef = ref(storage, path);
-    const task       = uploadBytesResumable(storageRef, photoFile);
-
-    task.on(
-      "state_changed",
-      (snap) => setUploadProgress(Math.round((snap.bytesTransferred / snap.totalBytes) * 100)),
-      (err)  => console.warn("[photo upload] failed:", err),
-      async () => {
-        try {
-          const url = await getDownloadURL(task.snapshot.ref);
-          await updateDocument("students", docId, { photo: url });
-          setUploadProgress(100);
-        } catch (e) {
-          console.warn("[photo upload] could not patch doc:", e);
-        }
-      }
-    );
+    if (file) acceptPhoto(file);
   };
 
   /** Required fields that were empty on the last validation — shown in red. */
@@ -281,8 +340,12 @@ export function StudentForm({ initialData, isEdit = false }: StudentFormProps) {
         }
         break;
       case 5:
-        if (isStandardFee && classFee == null) {
-          toast({ variant: "destructive", title: "No Class Fee Set", description: `Set the Standard Batch fee for ${classLabel(classNumberOf(formData.class))} in Settings → Class Fees.` });
+        if (isStandardFee && feeOverride !== "" && !(Number(feeOverride) > 0)) {
+          toast({ variant: "destructive", title: "Check the fee", description: "Please enter a fee amount above ₹0." });
+          return false;
+        }
+        if (isStandardFee && standardFee == null) {
+          toast({ variant: "destructive", title: "No Class Fee Set", description: `Type the fee, or set the Standard Batch fee for ${classLabel(classNumberOf(formData.class))} in Settings → Class Fees.` });
           return false;
         }
         if (!isStandardFee && !(Number(formData.totalFee) > 0)) {
@@ -294,14 +357,35 @@ export function StudentForm({ initialData, isEdit = false }: StudentFormProps) {
     return true;
   };
 
-  /** Subjects the chosen class offers. */
-  const classSubjects = subjectsForClass(formData.class);
+  /** Subjects the chosen class offers — from Academics → Subjects (linked to this class/board). */
+  const { options: classSubjects, optionsFor } = useClassSubjects(formData.class, formData.board, formData.subjects);
 
   /**
    * Subjects that offer a batch timing for the chosen class + board. Empty for
    * every other class, which keeps the timing selection hidden.
    */
-  const timingChoices = Object.entries(batchTimingsFor(formData.class, formData.board));
+  // Batches of the chosen class / board / mode (Classes & Subjects; Class 10 always has 1–3).
+  // When there are any, the student picks one — and Class 10 uses it instead of the fixed timings.
+  const { data: classRecords } = useFirestoreCollection<{ id: string; name?: string; classNumber?: string; board?: string; mode?: string; batchNo?: string }>("classes", currentBranch);
+  const batchOptions = batchNumbersFor(classRecords, formData.class, formData.board, formData.mode);
+  const usesBatches = batchOptions.length > 0;
+  // What the batches are for (Classes & Subjects → Batch Subjects), for the label.
+  const { subjectsFor: batchSubjectsFor } = useBatchSubjects(currentBranch);
+  const batchSubjects = batchSubjectsFor(formData.class, formData.board).subjects;
+  const timingChoices = usesBatches ? [] : Object.entries(batchTimingsFor(formData.class, formData.board));
+
+  /** Each Class 10 batch's timings, from Academics → Class Timetable (Batch tabs), as short lines. */
+  const { data: stdTimetables } = useFirestoreCollection<StandardTimetableDoc>(STANDARD_TIMETABLES, usesBatches ? currentBranch : null);
+  const batchSummary = (batch: string): string[] => {
+    const doc = stdTimetables.find(d => d.id === batchTimetableDocId(currentBranch ?? "", classNumberOf(formData.class), formData.board, batch));
+    const groups = new Map<string, string[]>();
+    (doc?.rows ?? []).forEach(r => {
+      const key = `${r.subject}${r.kind === "Test" ? " Test" : ""} · ${timeRange(r)}`;
+      groups.set(key, [...(groups.get(key) ?? []), r.day.slice(0, 3)]);
+    });
+    return [...groups.entries()].map(([k, days]) =>
+      `${k} (${days.length === 7 ? "every day" : WEEK_DAYS.map(d => d.slice(0, 3)).filter(d => days.includes(d)).join(", ")})`);
+  };
 
   const toggleSubject = (subject: string, checked: boolean) => {
     updateFormData({
@@ -336,11 +420,13 @@ export function StudentForm({ initialData, isEdit = false }: StudentFormProps) {
       const today = new Date().toISOString().split("T")[0];
 
       // Only the timings still on offer for this class + board get saved
-      const batchTimings: Record<string, string> = {};
+      // (Class 10 keeps whatever was saved before — it uses Batch 1/2/3 now).
+      const batchTimings: Record<string, string> = usesBatches ? { ...formData.batchTimings } : {};
       timingChoices.forEach(([subject]) => {
         const timing = formData.batchTimings[subject];
         if (timing) batchTimings[subject] = timing;
       });
+      const classBatch = usesBatches ? cleanClassBatch(formData.classBatch) : "";
 
       if (isEdit && initialData?.id) {
         // ── UPDATE existing student ────────────────────────────────────────
@@ -352,22 +438,48 @@ export function StudentForm({ initialData, isEdit = false }: StudentFormProps) {
           branchId: currentBranch,
           whatsapp: formData.isWhatsappSame ? formData.fatherMobile : formData.whatsapp,
           batchTimings,
+          classBatch,
           // Primary contact fields the rest of the CRM reads
           phone:      formData.fatherMobile || formData.motherMobile,
           parentName: formData.fatherName   || formData.motherName,
+          photo:      photo ?? "",
         });
 
-        // Upload photo in background — does NOT block navigation
-        uploadPhotoInBackground(initialData.id);
+        // Keep the student's fee record in step (amounts only while nothing is paid).
+        const feeSync = await syncFeeRecordFromStudent({
+          id: initialData.id, name: formData.name, class: formData.class, board: formData.board,
+          subjects: formData.subjects, feeType: formData.feeType, totalFee, installmentDates,
+          firstDueDate: installmentDates[0], branchId: currentBranch ?? "",
+        }).catch(err => { console.error("[fee record sync]", err); return "failed" as const; });
 
-        toast({ title: "Student Updated", description: `${formData.name} has been updated.` });
+        // Items newly ticked on Edit: each its own fee record (reserved; given when fully paid).
+        if (newItems.length) {
+          const { done, failed } = await chargeNewItems(initialData.id, installmentDates[0] || localDateKeyNow());
+          if (done.length) {
+            const before: AdmissionItemCharge[] = Array.isArray(initialData?.admissionItems) ? initialData.admissionItems : [];
+            await updateDocument("students", initialData.id, { admissionItems: [...before, ...done] }).catch(() => {});
+            toast({ title: "Items added to fees", description: done.map(d => `${d.name} ₹${d.price.toLocaleString("en-IN")}`).join(", ") });
+          }
+          if (failed.length) toast({ variant: "destructive", title: "Not added", description: `${failed.join(", ")} — please try again.` });
+        }
+
+        toast({
+          title: "Student Updated",
+          description: feeSync === "below-paid"
+            ? `${formData.name} has been updated, but the fee was not changed: the new fee is less than what has already been paid.`
+            : feeSync === "updated-paid"
+            ? `${formData.name} has been updated. Fee changed to ₹${totalFee.toLocaleString("en-IN")} — payments already made are kept and the balance is updated.`
+            : feeSync === "failed"
+            ? `${formData.name} has been updated, but their fee record could not be updated.`
+            : `${formData.name} has been updated.`,
+        });
 
       } else {
         // ── ADD new student ────────────────────────────────────────────────
         const rollNo = `ROLL-${Date.now().toString(36).toUpperCase()}`;
 
-        // 1. Save student to Firestore immediately (no photo yet); the next
-        //    application number in sequence is assigned as it is saved
+        // Save student to Firestore (photo included as a compressed data URL);
+        // the next application number in sequence is assigned as it is saved
         const saved = await addStudentWithAppNo({
           rollNo,
           name:            formData.name,
@@ -394,6 +506,7 @@ export function StudentForm({ initialData, isEdit = false }: StudentFormProps) {
           subjects:        formData.subjects,
           mode:            formData.mode,
           batchTimings,
+          classBatch,
           feeType:         formData.feeType,
           totalFee,
           installmentPlan:  formData.installmentPlan,
@@ -402,19 +515,41 @@ export function StudentForm({ initialData, isEdit = false }: StudentFormProps) {
           branchId:        currentBranch,
           status:          "Active",
           admissionDate:   today,
-          photo:           "",
+          academicYear:    academicYearOf(today),
+          photo:           photo ?? "",
+          ...(leadId ? { leadId } : {}),
+          // Items given on admission (for the printed application), set below once charged.
+          admissionItems: [],
         });
 
-        // 2. Upload photo in background using the real Firestore doc ID
-        uploadPhotoInBackground(saved.id);
+        // Admission items — each its own fee record; reserved, and given once fully paid (Collect Fees).
+        if (newItems.length) {
+          const { done, failed } = await chargeNewItems(saved.id, installmentDates[0] || today);
+          if (done.length) await updateDocument("students", saved.id, { admissionItems: done }).catch(() => {});
+          if (failed.length) toast({ variant: "destructive", title: "Some items not added", description: `${failed.join(", ")} — add from Inventory → Issue Item.` });
+        }
+
+        // Converted from a lead: that lead moves to Admitted.
+        if (leadId) {
+          await updateDocument("enquiries", leadId, { status: "Admitted", admissionDate: today })
+            .catch(err => console.error("[lead admitted]", err));
+        }
+
+        // Their fee record, from the fee details above — no separate "Add Fee Record".
+        const feeOk = await ensureFeeRecordForStudent({
+          id: saved.id, name: formData.name, class: formData.class, board: formData.board,
+          subjects: formData.subjects, feeType: formData.feeType, totalFee, installmentDates,
+          firstDueDate: installmentDates[0], branchId: currentBranch ?? "",
+        }).then(() => true).catch(err => { console.error("[fee record]", err); return false; });
 
         toast({
           title: "Student Enrolled",
-          description: `${formData.name} saved. App No: ${saved.appNo}`,
+          description: feeOk
+            ? `${formData.name} saved. App No: ${saved.appNo}`
+            : `${formData.name} saved (App No: ${saved.appNo}), but the fee record could not be created — use "Create missing fee records" on Collect Fees.`,
         });
       }
 
-      // Navigate immediately — photo uploads continue in background
       router.push("/admin/students");
 
     } catch (err: any) {
@@ -683,7 +818,7 @@ export function StudentForm({ initialData, isEdit = false }: StudentFormProps) {
                     onValueChange={(val) => updateFormData({
                       class: val,
                       // Keep only the subjects the new class actually offers
-                      subjects: formData.subjects.filter((s: string) => subjectsForClass(val).includes(s)),
+                      subjects: formData.subjects.filter((s: string) => optionsFor(val, formData.board).includes(s)),
                     })}
                   >
                     <SelectTrigger className={cn(invalidClass("class"))}>
@@ -740,6 +875,7 @@ export function StudentForm({ initialData, isEdit = false }: StudentFormProps) {
                   </div>
                 </div>
               )}
+
             </div>
           )}
 
@@ -831,6 +967,37 @@ export function StudentForm({ initialData, isEdit = false }: StudentFormProps) {
                       </button>
                     </div>
                   </div>
+                  {/* Batch — right after Study Mode, since a class's batches can differ by mode (Class 10: Science & Maths) */}
+                  {usesBatches && (
+                    <div className="space-y-2">
+                      <Label htmlFor="class-batch">{batchFieldLabel(batchSubjects)}</Label>
+                      <Select value={formData.classBatch || undefined} onValueChange={(val) => updateFormData({ classBatch: val })}>
+                        <SelectTrigger id="class-batch" className="w-full">
+                          <SelectValue placeholder="Select batch" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {batchOptions.map(b => <SelectItem key={b} value={b}>{classBatchLabel(b)}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                      {formData.classBatch ? (
+                        batchSummary(formData.classBatch).length > 0 ? (
+                          <ul className="rounded-md border bg-slate-50 px-3 py-2 text-xs text-slate-600 space-y-0.5">
+                            {batchSummary(formData.classBatch).map(line => <li key={line}>{line}</li>)}
+                          </ul>
+                        ) : (
+                          <p className="text-xs text-muted-foreground">
+                            No timings set for {classBatchLabel(formData.classBatch)} yet — add them in Academics → Class Timetable → {classBatchLabel(formData.classBatch)}.
+                          </p>
+                        )
+                      ) : (
+                        <p className="text-xs text-muted-foreground">
+                          {batchSubjects
+                            ? <>This class is split into batches for {batchSubjects.join(", ")}. Pick this student&apos;s batch.</>
+                            : <>This class is split into batches, each with its own timetable. Pick this student&apos;s batch.</>}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -868,10 +1035,12 @@ export function StudentForm({ initialData, isEdit = false }: StudentFormProps) {
                     {isStandardFee ? (
                       <Input
                         id="total"
-                        className="pl-10 bg-slate-50"
-                        value={classFee != null ? classFee : ""}
-                        placeholder="Not set"
-                        readOnly
+                        className="pl-10"
+                        type="number"
+                        min={0}
+                        value={feeOverride !== "" ? feeOverride : classFee != null ? String(classFee) : ""}
+                        onChange={(e) => setFeeOverride(e.target.value)}
+                        placeholder="e.g. 15000"
                       />
                     ) : (
                       <Input
@@ -884,13 +1053,19 @@ export function StudentForm({ initialData, isEdit = false }: StudentFormProps) {
                       />
                     )}
                   </div>
-                  {isStandardFee && (
+                  {isStandardFee && feeOverride !== "" && Number(feeOverride) !== classFee ? (
+                    <p className="text-xs text-muted-foreground">
+                      Fee changed for this student
+                      {classFee != null && <> ({isEdit ? "was" : "class fee"} ₹{classFee.toLocaleString("en-IN")}) · <button type="button" className="underline text-[#0D7C8F]" onClick={() => setFeeOverride("")}>{isEdit ? "Undo" : "Use class fee"}</button></>}
+                      {isEdit ? ". Payments already made stay; the balance becomes new fee − paid." : "."}
+                    </p>
+                  ) : isStandardFee && (
                     <p className={cn("text-xs", classFee != null ? "text-muted-foreground" : "text-red-600")}>
                       {keepsSavedFee
                         ? "Standard Batch fee this student was enrolled at."
                         : classFee != null
                         ? `Fixed Standard Batch fee for ${classLabel(classNumberOf(formData.class))}.`
-                        : `No fixed fee set for ${classLabel(classNumberOf(formData.class))} — a super admin can add it in Settings → Class Fees.`}
+                        : `No fixed fee set for ${classLabel(classNumberOf(formData.class))} — type the fee here, or a super admin can add it in Settings → Class Fees.`}
                     </p>
                   )}
                 </div>
@@ -930,6 +1105,65 @@ export function StudentForm({ initialData, isEdit = false }: StudentFormProps) {
                     </div>
                   ))}
                 </div>
+                {/* Items given on admission + total (set in Inventory → Add Item, "Give on admission") */}
+                {(
+                  <div className="md:col-span-2 rounded-lg border bg-slate-50 p-4 space-y-2 text-sm">
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">Course Fee</span>
+                      <span className="font-semibold">₹{totalFee.toLocaleString("en-IN")}</span>
+                    </div>
+                    {isEdit && !chargedChecked ? (
+                      <p className="text-[11px] text-muted-foreground">Checking items already added…</p>
+                    ) : admissionItems.length === 0 ? (
+                      <p className="text-[11px] text-muted-foreground">
+                        No items given on admission — tick &ldquo;Give on admission&rdquo; on an item in Inventory → Add Item to list it here.
+                      </p>
+                    ) : admissionItems.map(item => {
+                      const charged = chargedItems.get(item.id);
+                      const price = Number(item.price) || 0;
+                      if (charged) return (
+                        <div key={item.id} className="flex items-center justify-between gap-2">
+                          <span>
+                            {item.name}
+                            <span className={cn("block text-[11px]", charged.paid >= charged.total ? "text-green-600" : "text-amber-600")}>
+                              Already added · {charged.paid >= charged.total
+                                ? "Paid"
+                                : `₹${(charged.total - charged.paid).toLocaleString("en-IN")} due — collect on Collect Fees`}
+                            </span>
+                          </span>
+                          <span className="font-semibold">₹{charged.total.toLocaleString("en-IN")}</span>
+                        </div>
+                      );
+                      const picked = isPicked(item.id);
+                      const inStock = (item.availableStock ?? 0) > 0;
+                      return (
+                        <div key={item.id} className="flex items-center justify-between gap-2">
+                          <label className="flex items-center gap-2 cursor-pointer">
+                            <input type="checkbox" className="accent-[#0D7C8F]" checked={picked}
+                              onChange={e => setItemPick(p => ({ ...p, [item.id]: e.target.checked }))} />
+                            <span>
+                              {item.name}
+                              <span className={cn("block text-[11px]", inStock ? "text-muted-foreground" : "text-amber-600")}>
+                                {!picked
+                                  ? (isEdit ? "Tick to add this to the student's fees" : "Not given to this student")
+                                  : inStock
+                                  ? `${item.availableStock} in stock · given when this fee is fully paid`
+                                  : "Out of stock — admission is fine; given when stock arrives"}
+                              </span>
+                            </span>
+                          </label>
+                          <span className={cn("font-semibold", !picked && "text-muted-foreground line-through")}>
+                            ₹{price.toLocaleString("en-IN")}
+                          </span>
+                        </div>
+                      );
+                    })}
+                    <div className="flex justify-between border-t pt-2 text-base">
+                      <span className="font-bold text-[#1E2A4A]">Total</span>
+                      <span className="font-bold text-[#0D7C8F]">₹{(totalFee + chargedFee + itemsFee).toLocaleString("en-IN")}</span>
+                    </div>
+                  </div>
+                )}
                 <div className="md:col-span-2 space-y-2 border-t pt-6">
                   <Label>Photo Upload</Label>
 
@@ -942,18 +1176,18 @@ export function StudentForm({ initialData, isEdit = false }: StudentFormProps) {
                     onChange={handlePhotoSelect}
                   />
 
-                  {photoPreview ? (
+                  {photo ? (
                     /* ── Preview state ── */
                     <div className="relative w-28 h-28 mx-auto">
                       <img
-                        src={photoPreview}
+                        src={photo}
                         alt="Student photo"
                         className="w-28 h-28 rounded-xl object-cover border-2 border-[#0D7C8F]"
                       />
                       {/* Remove button */}
                       <button
                         type="button"
-                        onClick={() => { setPhotoFile(null); setPhotoPreview(null); setUploadProgress(0); }}
+                        onClick={() => setPhoto(null)}
                         className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full p-0.5 hover:bg-red-600 transition-colors"
                       >
                         <X className="h-3.5 w-3.5" />
@@ -980,22 +1214,10 @@ export function StudentForm({ initialData, isEdit = false }: StudentFormProps) {
                     >
                       <Upload className="h-7 w-7 mx-auto text-slate-400 mb-2" />
                       <p className="text-xs font-medium text-slate-500">Click or drag photo here</p>
-                      <p className="text-[10px] text-slate-400 mt-0.5">JPG, PNG, WEBP · max 5 MB</p>
+                      <p className="text-[10px] text-slate-400 mt-0.5">JPG, PNG, WEBP · max 20 MB</p>
                     </div>
                   )}
 
-                  {/* Upload progress bar (shown during save) */}
-                  {uploadProgress > 0 && uploadProgress < 100 && (
-                    <div className="space-y-1">
-                      <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-[#0D7C8F] rounded-full transition-all"
-                          style={{ width: `${uploadProgress}%` }}
-                        />
-                      </div>
-                      <p className="text-[10px] text-[#0D7C8F] text-center">Uploading… {uploadProgress}%</p>
-                    </div>
-                  )}
                 </div>
               </div>
             </div>

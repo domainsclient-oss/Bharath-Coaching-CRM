@@ -9,12 +9,25 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Plus, Search, Edit, Trash2, CheckCircle2, Clock, AlertCircle } from 'lucide-react';
+import { TablePager, usePaged } from "@/components/ui/table-pager";
+import { Plus, Search, Edit, Trash2, CheckCircle2, Clock, AlertCircle, Check, X, Loader2, Download, ChevronDown } from 'lucide-react';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { MONTH_NAMES } from "@/components/reports/period-filter";
+import { reportYears } from "@/lib/reportYears";
+import { downloadBlob } from "@/lib/reportFiles";
+import { deleteField } from "firebase/firestore";
+import { useAuth } from "@/lib/auth-context";
 import { SharedHeader } from "@/components/layout/shared-header";
 import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { addDocument, updateDocument, deleteDocument } from "@/services/firestoreService";
 import { toast } from "@/hooks/use-toast";
+import { subjectNames, type SubjectDoc } from "@/lib/subjects";
+import { localDateKey } from "@/lib/workLogs";
+import { useHomeworkProgress, type HomeworkReview, type HomeworkStudent, type StudentHomeworkState } from "@/hooks/useHomeworkProgress";
+
+interface ClassDoc { id: string; name: string; board?: string }
+interface StaffDoc { id: string; name: string; status?: string }
 
 interface Homework {
   id: string;
@@ -24,12 +37,19 @@ interface Homework {
   teacher: string;
   assignedDate: string;
   dueDate: string;
-  status: 'Pending' | 'Submitted' | 'Overdue';
   description: string;
-  totalStudents: number;
-  submitted: number;
   branchId: string;
+  /** Teacher's check per student — see useHomeworkProgress. */
+  review?: Record<string, HomeworkReview>;
 }
+
+/** How each student's state shows in the check list (and the order they're listed in). */
+const STATE_UI: Record<StudentHomeworkState, { label: string; cls: string; order: number }> = {
+  toCheck:  { label: 'Ticked – to check', cls: 'bg-amber-100 text-amber-700', order: 0 },
+  redo:     { label: 'Not done – redo',   cls: 'bg-red-100 text-red-700',     order: 1 },
+  notDone:  { label: 'Not ticked',        cls: 'bg-slate-100 text-slate-600', order: 2 },
+  verified: { label: 'Verified',          cls: 'bg-green-100 text-green-700', order: 3 },
+};
 
 const STATUS_ICONS: Record<string, React.ReactNode> = {
   Submitted: <CheckCircle2 className="h-4 w-4 text-green-600" />,
@@ -45,18 +65,40 @@ const STATUS_COLORS: Record<string, string> = {
 const EMPTY = {
   title: '', subject: '', className: '', teacher: '',
   assignedDate: '', dueDate: '', description: '',
-  status: 'Pending' as Homework['status'],
-  totalStudents: 0, submitted: 0,
 };
+
+function OptionSelect({ value, options, onChange, placeholder, empty }: {
+  value: string; options: string[]; onChange: (v: string) => void; placeholder: string; empty: string;
+}) {
+  return (
+    <Select value={value || undefined} onValueChange={onChange}>
+      <SelectTrigger><SelectValue placeholder={placeholder} /></SelectTrigger>
+      <SelectContent>
+        {options.length === 0
+          ? <div className="px-2 py-1.5 text-sm text-muted-foreground">{empty}</div>
+          : options.map(o => <SelectItem key={o} value={o}>{o}</SelectItem>)}
+      </SelectContent>
+    </Select>
+  );
+}
 
 export default function HomeworkPage() {
   const { currentBranch } = useBranch();
+  const { user } = useAuth();
 
   const { data: items, loading } = useFirestoreCollection<Homework>("homework", currentBranch);
+  const { data: classDocs }   = useFirestoreCollection<ClassDoc>("classes", currentBranch);
+  const { data: subjectDocs } = useFirestoreCollection<SubjectDoc>("subjects", currentBranch);
+  const { data: staffDocs }   = useFirestoreCollection<StaffDoc>("staff", currentBranch);
 
   const [search,       setSearch]       = useState('');
   const [filterClass,  setFilterClass]  = useState('all');
   const [filterStatus, setFilterStatus] = useState('all');
+  // Period: by the date the homework was given (due date when that's missing).
+  const [periodMode,   setPeriodMode]   = useState<'all' | 'today' | 'date' | 'month' | 'year'>('all');
+  const [periodDay,    setPeriodDay]    = useState(() => localDateKey());
+  const [periodMonth,  setPeriodMonth]  = useState(() => localDateKey().slice(5, 7));
+  const [periodYear,   setPeriodYear]   = useState(() => localDateKey().slice(0, 4));
   const [showDialog,   setShowDialog]   = useState(false);
   const [editItem,     setEditItem]     = useState<Homework | null>(null);
   const [form,         setForm]         = useState(EMPTY);
@@ -64,28 +106,92 @@ export default function HomeworkPage() {
   const [deleteTarget, setDeleteTarget] = useState<Homework | null>(null);
   const [deleting,     setDeleting]     = useState(false);
 
-  const classes = useMemo(() => Array.from(new Set(items.map(i => i.className))).sort(), [items]);
+  const [viewItem,     setViewItem]     = useState<Homework | null>(null);
+  const [reviewing,    setReviewing]    = useState(false);
+  const [remarks,      setRemarks]      = useState<Record<string, string>>({});   // unsaved remark text, by student id
 
-  const filtered = useMemo(() => items.filter(i => {
-    const matchSearch  = !search || i.title.toLowerCase().includes(search.toLowerCase()) || i.teacher.toLowerCase().includes(search.toLowerCase());
+  // Total / submitted / status come from the class's students and their ticks.
+  const { get: progressOf, progress, loading: progressLoading } = useHomeworkProgress(items, currentBranch);
+
+  const classes = useMemo(() => Array.from(new Set(items.map(i => i.className).filter(Boolean))).sort(), [items]);
+
+  const hwDate = (i: Homework) => i.assignedDate || i.dueDate || '';
+  const years = useMemo(() => reportYears(items.map(i => hwDate(i).slice(0, 4))), [items]);
+  const inPeriod = useMemo(() => {
+    const today = localDateKey();
+    return items.filter(i => {
+      const d = hwDate(i);
+      switch (periodMode) {
+        case 'today': return d === today;
+        case 'date':  return d === periodDay;
+        case 'month': return d.slice(0, 7) === `${periodYear}-${periodMonth}`;
+        case 'year':  return d.slice(0, 4) === periodYear;
+        default:      return true;
+      }
+    });
+  }, [items, periodMode, periodDay, periodMonth, periodYear]);
+  const periodLabel = {
+    all: 'All time',
+    today: `Today (${localDateKey()})`,
+    date: periodDay,
+    month: `${MONTH_NAMES[Number(periodMonth) - 1]} ${periodYear}`,
+    year: periodYear,
+  }[periodMode];
+  const periodTag = {
+    all: 'all-time', today: localDateKey(), date: periodDay,
+    month: `${periodYear}-${periodMonth}`, year: periodYear,
+  }[periodMode];
+
+  const filtered = useMemo(() => inPeriod.filter(i => {
+    const q = search.toLowerCase();
+    const matchSearch  = !q || (i.title ?? '').toLowerCase().includes(q) || (i.teacher ?? '').toLowerCase().includes(q);
     const matchClass   = filterClass  === 'all' || i.className === filterClass;
-    const matchStatus  = filterStatus === 'all' || i.status    === filterStatus;
+    const matchStatus  = filterStatus === 'all' || progressOf(i.id).status === filterStatus;
     return matchSearch && matchClass && matchStatus;
-  }), [items, search, filterClass, filterStatus]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [inPeriod, search, filterClass, filterStatus, progress]);
+  // Long lists are paged (downloads still include every row).
+  const pager = usePaged(filtered, 25);
 
-  const stats = useMemo(() => ({
-    total:     items.length,
-    submitted: items.filter(i => i.status === 'Submitted').length,
-    pending:   items.filter(i => i.status === 'Pending').length,
-    overdue:   items.filter(i => i.status === 'Overdue').length,
-  }), [items]);
+  const stats = useMemo(() => {
+    const statuses = inPeriod.map(i => progressOf(i.id).status);
+    return {
+      total:     inPeriod.length,
+      submitted: statuses.filter(s => s === 'Submitted').length,
+      pending:   statuses.filter(s => s === 'Pending').length,
+      overdue:   statuses.filter(s => s === 'Overdue').length,
+      toCheck:   inPeriod.reduce((n, i) => n + progressOf(i.id).toCheck, 0),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inPeriod, progress]);
+  const busy = loading || progressLoading;
 
-  const set = (k: string, v: string | number) => setForm(prev => ({ ...prev, [k]: v }));
+  // Dialog dropdown options, from the master lists. A value saved earlier that
+  // is no longer in the list is kept as an option so editing doesn't drop it.
+  const withCurrent = (opts: string[], current: string) =>
+    current && !opts.includes(current) ? [current, ...opts] : opts;
+  const uniqueSorted = (names: (string | undefined)[]) =>
+    Array.from(new Set(names.map(n => n?.trim()).filter((n): n is string => !!n))).sort((a, b) => a.localeCompare(b));
 
-  const openNew = () => { setEditItem(null); setForm(EMPTY); setShowDialog(true); };
+  const classOptions = useMemo(
+    () => withCurrent(uniqueSorted(classDocs.map(c => c.name)), form.className),
+    [classDocs, form.className]);
+  const subjectOptions = useMemo(() => {
+    // Subjects linked to the chosen class; all subjects if none are linked.
+    const ids = new Set(classDocs.filter(c => c.name?.trim() === form.className).map(c => c.id));
+    const forClass = subjectDocs.filter(s => s.classIds?.some(id => ids.has(id)));
+    return withCurrent(subjectNames(forClass.length ? forClass : subjectDocs), form.subject);
+  }, [classDocs, subjectDocs, form.className, form.subject]);
+  const teacherOptions = useMemo(
+    () => withCurrent(uniqueSorted(staffDocs.filter(st => !st.status || st.status === 'Active').map(st => st.name)), form.teacher),
+    [staffDocs, form.teacher]);
+
+  const set = (k: keyof typeof EMPTY, v: string) => setForm(prev => ({ ...prev, [k]: v }));
+
+  const openNew = () => { setEditItem(null); setForm({ ...EMPTY, assignedDate: localDateKey() }); setShowDialog(true); };
   const openEdit = (hw: Homework) => {
     setEditItem(hw);
-    setForm({ title: hw.title, subject: hw.subject, className: hw.className, teacher: hw.teacher, assignedDate: hw.assignedDate, dueDate: hw.dueDate, description: hw.description, status: hw.status, totalStudents: hw.totalStudents, submitted: hw.submitted });
+    setForm({ title: hw.title, subject: hw.subject, className: hw.className, teacher: hw.teacher, assignedDate: hw.assignedDate, dueDate: hw.dueDate, description: hw.description });
     setShowDialog(true);
   };
 
@@ -94,32 +200,31 @@ export default function HomeworkPage() {
       toast({ title: "Title required", variant: "destructive" });
       return;
     }
+    if (!form.className) {
+      toast({ title: "Class required", description: "Pick the class this homework is for.", variant: "destructive" });
+      return;
+    }
+    if (form.assignedDate && form.dueDate && form.dueDate < form.assignedDate) {
+      toast({ title: "Check the dates", description: "Due date is before the assigned date.", variant: "destructive" });
+      return;
+    }
+    const payload = {
+      title:        form.title.trim(),
+      subject:      form.subject.trim(),
+      className:    form.className.trim(),
+      teacher:      form.teacher.trim(),
+      assignedDate: form.assignedDate,
+      dueDate:      form.dueDate,
+      description:  form.description.trim(),
+    };
     setSaving(true);
     try {
       if (editItem) {
-        await updateDocument("homework", editItem.id, {
-          title: form.title.trim(), subject: form.subject.trim(),
-          className: form.className.trim(), teacher: form.teacher.trim(),
-          assignedDate: form.assignedDate, dueDate: form.dueDate,
-          description: form.description.trim(), status: form.status,
-          totalStudents: Number(form.totalStudents), submitted: Number(form.submitted),
-        });
-        toast({ title: "Updated", description: form.title.trim() });
+        await updateDocument("homework", editItem.id, payload);
+        toast({ title: "Updated", description: payload.title });
       } else {
-        await addDocument("homework", {
-          title:         form.title.trim(),
-          subject:       form.subject.trim(),
-          className:     form.className.trim(),
-          teacher:       form.teacher.trim(),
-          assignedDate:  form.assignedDate,
-          dueDate:       form.dueDate,
-          description:   form.description.trim(),
-          status:        form.status,
-          totalStudents: Number(form.totalStudents),
-          submitted:     Number(form.submitted),
-          branchId:      currentBranch,
-        });
-        toast({ title: "Homework Assigned", description: form.title.trim() });
+        await addDocument("homework", { ...payload, branchId: currentBranch });
+        toast({ title: "Homework Assigned", description: payload.title });
       }
       setShowDialog(false);
     } catch {
@@ -143,6 +248,82 @@ export default function HomeworkPage() {
     }
   };
 
+  /** CSV that opens cleanly in Excel (UTF-8 BOM, every cell quoted). */
+  const saveCsv = (rows: (string | number)[][], name: string) => {
+    const csv = rows.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
+    downloadBlob(new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' }), name);
+  };
+
+  /** One row per homework — what the table shows, for the chosen period and filters. */
+  const exportList = () => {
+    const rows = filtered.map((h, i) => {
+      const p = progressOf(h.id);
+      return [i + 1, h.title, h.subject, h.className, h.teacher, h.assignedDate, h.dueDate,
+        p.total, p.submitted, p.toCheck, p.total - p.submitted - p.toCheck, p.status];
+    });
+    saveCsv([
+      [`Homework — ${periodLabel}`],
+      ['#', 'Title', 'Subject', 'Class', 'Teacher', 'Assigned', 'Due Date', 'Students', 'Verified', 'To Check', 'Not Done', 'Status'],
+      ...rows,
+    ], `homework-${periodTag}.csv`);
+    toast({ title: "Downloaded", description: `${rows.length} homework (${periodLabel}).` });
+  };
+
+  /** One row per student per homework — who did what, with Late and the teacher's remark. */
+  const exportStudents = () => {
+    const label: Record<StudentHomeworkState, string> = { verified: 'Verified', toCheck: 'Ticked - to check', redo: 'Not done - redo', notDone: 'Not ticked' };
+    const rows: (string | number)[][] = [];
+    filtered.forEach(h => progressOf(h.id).students.forEach(st => rows.push([
+      h.assignedDate, h.dueDate, h.title, h.subject, h.className, h.teacher,
+      st.rollNo ?? '', st.name, label[st.state], st.late ? 'Late' : '',
+      st.doneAt ? new Date(st.doneAt).toLocaleString('en-IN') : '', st.remark ?? '',
+    ])));
+    saveCsv([
+      [`Homework (student-wise) — ${periodLabel}`],
+      ['Assigned', 'Due Date', 'Homework', 'Subject', 'Class', 'Teacher', 'Roll No', 'Student', 'Status', 'Late', 'Ticked At', 'Teacher Remark'],
+      ...rows,
+    ], `homework-students-${periodTag}.csv`);
+    toast({ title: "Downloaded", description: `${rows.length} student rows (${periodLabel}).` });
+  };
+
+  /**
+   * Teacher's check: Verified / Not done for some students (null clears it).
+   * Saved on the homework as review.<studentId>.*, so a remark already written stays.
+   */
+  const saveReview = async (hw: Homework, ids: string[], status: 'verified' | 'notDone' | null) => {
+    if (!ids.length) return;
+    const at = new Date().toISOString();
+    const patch: Record<string, unknown> = {};
+    ids.forEach(id => {
+      if (status) {
+        patch[`review.${id}.status`] = status;
+        patch[`review.${id}.by`] = user?.name ?? '';
+        patch[`review.${id}.at`] = at;
+      } else {
+        patch[`review.${id}.status`] = deleteField();
+      }
+    });
+    setReviewing(true);
+    try {
+      await updateDocument("homework", hw.id, patch);
+      if (ids.length > 1) toast({ title: "Verified", description: `${ids.length} students marked as verified.` });
+    } catch {
+      toast({ title: "Error", description: "Could not save the check.", variant: "destructive" });
+    } finally {
+      setReviewing(false);
+    }
+  };
+
+  const saveRemark = async (hw: Homework, st: HomeworkStudent) => {
+    const text = (remarks[st.id] ?? st.remark ?? '').trim();
+    if (text === (st.remark ?? '')) return;
+    try {
+      await updateDocument("homework", hw.id, { [`review.${st.id}.remark`]: text || deleteField() });
+    } catch {
+      toast({ title: "Error", description: "Could not save the remark.", variant: "destructive" });
+    }
+  };
+
   return (
     <div className="flex flex-col min-h-screen bg-[#F5F7FA]">
       <SharedHeader title="Homework" />
@@ -159,16 +340,17 @@ export default function HomeworkPage() {
         </div>
 
         {/* Stats */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
           {[
             { label: 'Total Assigned', value: stats.total,     color: 'text-blue-600' },
             { label: 'Submitted',      value: stats.submitted, color: 'text-green-600' },
             { label: 'Pending',        value: stats.pending,   color: 'text-yellow-600' },
             { label: 'Overdue',        value: stats.overdue,   color: 'text-red-600' },
+            { label: 'Ticks to Check', value: stats.toCheck,   color: 'text-amber-600' },
           ].map(s => (
             <Card key={s.label}>
               <CardContent className="p-4">
-                {loading
+                {busy
                   ? <Skeleton className="h-7 w-8 mb-1" />
                   : <p className={`text-2xl font-bold ${s.color}`}>{s.value}</p>
                 }
@@ -201,6 +383,50 @@ export default function HomeworkPage() {
                 <SelectItem value="Overdue">Overdue</SelectItem>
               </SelectContent>
             </Select>
+
+            {/* Period: today / one date / month / year */}
+            <Select value={periodMode} onValueChange={v => setPeriodMode(v as typeof periodMode)}>
+              <SelectTrigger className="w-[140px]" aria-label="Period"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Time</SelectItem>
+                <SelectItem value="today">Today</SelectItem>
+                <SelectItem value="date">Select Date</SelectItem>
+                <SelectItem value="month">Monthly</SelectItem>
+                <SelectItem value="year">Yearly</SelectItem>
+              </SelectContent>
+            </Select>
+            {periodMode === 'date' && (
+              <Input type="date" className="w-[160px]" value={periodDay} aria-label="Date"
+                onChange={e => e.target.value && setPeriodDay(e.target.value)} />
+            )}
+            {periodMode === 'month' && (
+              <Select value={periodMonth} onValueChange={setPeriodMonth}>
+                <SelectTrigger className="w-[130px]" aria-label="Month"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {MONTH_NAMES.map((m, i) => <SelectItem key={m} value={String(i + 1).padStart(2, '0')}>{m}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            )}
+            {(periodMode === 'month' || periodMode === 'year') && (
+              <Select value={periodYear} onValueChange={setPeriodYear}>
+                <SelectTrigger className="w-[100px]" aria-label="Year"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {years.map(y => <SelectItem key={y} value={y}>{y}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            )}
+
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" className="gap-2" disabled={busy || filtered.length === 0}>
+                  <Download className="h-4 w-4" /> Download <ChevronDown className="h-3.5 w-3.5 opacity-60" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem className="cursor-pointer" onClick={exportList}>Homework list (Excel / CSV)</DropdownMenuItem>
+                <DropdownMenuItem className="cursor-pointer" onClick={exportStudents}>Student-wise details (Excel / CSV)</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </CardContent>
         </Card>
 
@@ -209,7 +435,7 @@ export default function HomeworkPage() {
           <CardHeader className="pb-2">
             {loading
               ? <Skeleton className="h-5 w-40" />
-              : <CardTitle className="text-base">Homework List ({filtered.length})</CardTitle>
+              : <CardTitle className="text-base">Homework List ({filtered.length}){periodMode !== 'all' && <span className="ml-2 text-sm font-normal text-muted-foreground">· {periodLabel}</span>}</CardTitle>
             }
           </CardHeader>
           <CardContent className="p-0">
@@ -233,7 +459,7 @@ export default function HomeworkPage() {
                     ))
                   ) : filtered.length === 0 ? (
                     <tr><td colSpan={8} className="text-center py-10 text-muted-foreground">No homework found.</td></tr>
-                  ) : filtered.map(hw => (
+                  ) : pager.items.map(hw => { const p = progressOf(hw.id); return (
                     <tr key={hw.id} className="border-b hover:bg-slate-50 transition-colors">
                       <td className="px-4 py-3">
                         <p className="font-medium text-[#1E2A4A]">{hw.title}</p>
@@ -244,18 +470,27 @@ export default function HomeworkPage() {
                       <td className="px-4 py-3">{hw.teacher}</td>
                       <td className="px-4 py-3">{hw.dueDate}</td>
                       <td className="px-4 py-3">
-                        <div className="flex items-center gap-1.5">
-                          <div className="h-1.5 w-16 bg-slate-200 rounded-full overflow-hidden">
-                            <div className="h-full bg-[#0D7C8F] rounded-full"
-                              style={{ width: hw.totalStudents > 0 ? `${Math.round((hw.submitted / hw.totalStudents) * 100)}%` : '0%' }} />
-                          </div>
-                          <span className="text-xs">{hw.submitted}/{hw.totalStudents}</span>
-                        </div>
+                        {progressLoading ? <Skeleton className="h-4 w-20" /> : (
+                          <button type="button" title="Check students' homework and verify"
+                            className="flex items-center gap-1.5 rounded px-1 -mx-1 py-0.5 hover:bg-slate-100"
+                            onClick={() => setViewItem(hw)}>
+                            <div className="h-1.5 w-16 bg-slate-200 rounded-full overflow-hidden">
+                              <div className="h-full bg-[#0D7C8F] rounded-full"
+                                style={{ width: p.total > 0 ? `${Math.round((p.submitted / p.total) * 100)}%` : '0%' }} />
+                            </div>
+                            <span className="text-xs">{p.submitted}/{p.total}</span>
+                            {p.toCheck > 0 && (
+                              <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 whitespace-nowrap">
+                                {p.toCheck} to check
+                              </span>
+                            )}
+                          </button>
+                        )}
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-1.5">
-                          {STATUS_ICONS[hw.status]}
-                          <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${STATUS_COLORS[hw.status]}`}>{hw.status}</span>
+                          {STATUS_ICONS[p.status]}
+                          <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${STATUS_COLORS[p.status]}`}>{p.status}</span>
                         </div>
                       </td>
                       <td className="px-4 py-3">
@@ -269,10 +504,11 @@ export default function HomeworkPage() {
                         </div>
                       </td>
                     </tr>
-                  ))}
+                  ); })}
                 </tbody>
               </table>
             </div>
+            <TablePager pager={pager} label="homework" />
           </CardContent>
         </Card>
 
@@ -288,27 +524,16 @@ export default function HomeworkPage() {
                 <Input value={form.title} onChange={e => set('title', e.target.value)} placeholder="Homework title..." />
               </div>
               <div className="space-y-1.5">
+                <Label>Class *</Label>
+                <OptionSelect value={form.className} options={classOptions} onChange={v => set('className', v)} placeholder="Select class" empty="No classes added yet" />
+              </div>
+              <div className="space-y-1.5">
                 <Label>Subject</Label>
-                <Input value={form.subject} onChange={e => set('subject', e.target.value)} placeholder="e.g. Mathematics" />
+                <OptionSelect value={form.subject} options={subjectOptions} onChange={v => set('subject', v)} placeholder="Select subject" empty="No subjects added yet" />
               </div>
-              <div className="space-y-1.5">
-                <Label>Class</Label>
-                <Input value={form.className} onChange={e => set('className', e.target.value)} placeholder="e.g. Class 9A" />
-              </div>
-              <div className="space-y-1.5">
+              <div className="col-span-2 space-y-1.5">
                 <Label>Teacher</Label>
-                <Input value={form.teacher} onChange={e => set('teacher', e.target.value)} placeholder="Assigned by" />
-              </div>
-              <div className="space-y-1.5">
-                <Label>Status</Label>
-                <Select value={form.status} onValueChange={v => set('status', v)}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="Pending">Pending</SelectItem>
-                    <SelectItem value="Submitted">Submitted</SelectItem>
-                    <SelectItem value="Overdue">Overdue</SelectItem>
-                  </SelectContent>
-                </Select>
+                <OptionSelect value={form.teacher} options={teacherOptions} onChange={v => set('teacher', v)} placeholder="Select teacher" empty="No staff added yet" />
               </div>
               <div className="space-y-1.5">
                 <Label>Assigned Date</Label>
@@ -317,14 +542,6 @@ export default function HomeworkPage() {
               <div className="space-y-1.5">
                 <Label>Due Date</Label>
                 <Input type="date" value={form.dueDate} onChange={e => set('dueDate', e.target.value)} />
-              </div>
-              <div className="space-y-1.5">
-                <Label>Total Students</Label>
-                <Input type="number" min="0" value={form.totalStudents} onChange={e => set('totalStudents', e.target.value)} placeholder="0" />
-              </div>
-              <div className="space-y-1.5">
-                <Label>Submitted Count</Label>
-                <Input type="number" min="0" value={form.submitted} onChange={e => set('submitted', e.target.value)} placeholder="0" />
               </div>
               <div className="col-span-2 space-y-1.5">
                 <Label>Description / Instructions</Label>
@@ -337,6 +554,93 @@ export default function HomeworkPage() {
                 {saving ? 'Saving…' : editItem ? 'Update' : 'Assign'}
               </Button>
             </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* Check homework: the student's tick is only a claim — the teacher verifies it */}
+        <Dialog open={!!viewItem} onOpenChange={v => { if (!v) { setViewItem(null); setRemarks({}); } }}>
+          <DialogContent className="max-w-2xl">
+            <DialogHeader>
+              <DialogTitle>{viewItem?.title}</DialogTitle>
+            </DialogHeader>
+            {viewItem && (() => {
+              const p = progressOf(viewItem.id);
+              const rows = [...p.students].sort((x, y) => STATE_UI[x.state].order - STATE_UI[y.state].order || x.name.localeCompare(y.name));
+              const count = (st: StudentHomeworkState) => p.students.filter(r => r.state === st).length;
+              const ticked = p.students.filter(r => r.state === 'toCheck').map(r => r.id);
+              return (
+                <div className="space-y-3">
+                  <p className="text-xs text-muted-foreground">
+                    {viewItem.className ? `Class ${viewItem.className}` : 'All classes'}
+                    {viewItem.dueDate ? ` · Due ${viewItem.dueDate}` : ''} · {p.submitted}/{p.total} verified
+                  </p>
+
+                  {p.total === 0 ? (
+                    <p className="text-sm text-muted-foreground">No active students found in this class.</p>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap gap-1.5">
+                          {(['toCheck', 'verified', 'redo', 'notDone'] as StudentHomeworkState[]).map(st => (
+                            <span key={st} className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${STATE_UI[st].cls}`}>
+                              {STATE_UI[st].label}: {count(st)}
+                            </span>
+                          ))}
+                        </div>
+                        <Button size="sm" className="h-8 bg-green-600 hover:bg-green-700 gap-1.5"
+                          disabled={!ticked.length || reviewing} onClick={() => saveReview(viewItem, ticked, 'verified')}>
+                          {reviewing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+                          Verify all ticked ({ticked.length})
+                        </Button>
+                      </div>
+
+                      <ul className="max-h-[50vh] overflow-y-auto divide-y rounded-md border text-sm">
+                        {rows.map(st => (
+                          <li key={st.id} className="px-3 py-2 flex flex-wrap sm:flex-nowrap items-center gap-2">
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate font-medium">
+                                {st.name}
+                                {st.rollNo && <span className="ml-1.5 text-xs font-normal text-muted-foreground">{st.rollNo}</span>}
+                              </p>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1">
+                                <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${STATE_UI[st.state].cls}`}>{STATE_UI[st.state].label}</span>
+                                {st.late && <span className="rounded-full bg-orange-100 px-1.5 py-0.5 text-[10px] font-medium text-orange-700">Late</span>}
+                              </div>
+                            </div>
+                            <Input
+                              className="h-8 w-full sm:w-44 text-xs"
+                              placeholder="Remark (optional)"
+                              value={remarks[st.id] ?? st.remark ?? ''}
+                              onChange={e => setRemarks(r => ({ ...r, [st.id]: e.target.value }))}
+                              onBlur={() => saveRemark(viewItem, st)}
+                              onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
+                            />
+                            <div className="flex gap-1 shrink-0">
+                              <Button variant="outline" size="icon" disabled={reviewing}
+                                title={st.state === 'verified' ? 'Undo verified' : 'Verified — work is done'}
+                                className={`h-8 w-8 ${st.state === 'verified' ? 'bg-green-600 text-white border-green-600 hover:bg-green-700 hover:text-white' : 'text-green-600 hover:bg-green-50 hover:text-green-700'}`}
+                                onClick={() => saveReview(viewItem, [st.id], st.state === 'verified' ? null : 'verified')}>
+                                <Check className="h-4 w-4" />
+                              </Button>
+                              <Button variant="outline" size="icon" disabled={reviewing}
+                                title={st.state === 'redo' ? 'Undo not done' : 'Not done — student must redo'}
+                                className={`h-8 w-8 ${st.state === 'redo' ? 'bg-red-600 text-white border-red-600 hover:bg-red-700 hover:text-white' : 'text-red-600 hover:bg-red-50 hover:text-red-700'}`}
+                                onClick={() => saveReview(viewItem, [st.id], st.state === 'redo' ? null : 'notDone')}>
+                                <X className="h-4 w-4" />
+                              </Button>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                  <p className="text-xs text-muted-foreground">
+                    A student's tick only means they say it's done. Check the notebook, then press ✓ Verified or ✗ Not done.
+                    Only verified students count as submitted. A tick after the due date shows as Late.
+                  </p>
+                </div>
+              );
+            })()}
           </DialogContent>
         </Dialog>
 

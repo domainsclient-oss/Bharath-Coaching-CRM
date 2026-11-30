@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useMemo, useEffect } from "react";
+import { normalizeAttStatus } from "@/lib/attendanceStatus";
 import Link from "next/link";
 import {
   ChevronRight,
@@ -35,6 +36,7 @@ import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { db } from "@/config/firebase";
 import { collection, query, where, getDocs } from "firebase/firestore";
 import { cn } from "@/lib/utils";
+import centerConfig from "@/config/centerConfig";
 
 interface StudentDoc {
   id: string;
@@ -80,6 +82,11 @@ export default function AttendanceReportsPage() {
 
   // ── Filters ──────────────────────────────────────────────────────────────────
   const [selectedStudentId, setSelectedStudentId] = useState<string>("");
+  // Opened from a student profile's "View full attendance" (?studentId=): that student is picked.
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("studentId");
+    if (id) setSelectedStudentId(id);
+  }, []);
   const [selectedClassId,   setSelectedClassId]   = useState<string>("all");
   const [studentMonth,      setStudentMonth]       = useState(currentMonthStr);
   const [selectedStaffId,   setSelectedStaffId]    = useState<string>("");
@@ -128,7 +135,7 @@ export default function AttendanceReportsPage() {
         const start = `${staffMonth}-01`;
         const end   = `${staffMonth}-31`;
         setStaffRecords(
-          snap.docs.map(d => d.data() as AttendanceRecord)
+          snap.docs.map(d => { const r = d.data() as AttendanceRecord; return { ...r, status: normalizeAttStatus(r.status) as AttendanceRecord["status"] }; })
             .filter(r => r.date >= start && r.date <= end)
         );
       })
@@ -202,7 +209,7 @@ export default function AttendanceReportsPage() {
 
         {/* ── Print-only header ── */}
         <div className="att-print-header hidden">
-          <div className="att-print-logo">Bharath Academy</div>
+          <div className="att-print-logo">{centerConfig.centerName}</div>
           <h1 className="att-print-title">Attendance Analytics Report</h1>
           <p className="att-print-meta">
             {selectedStudent

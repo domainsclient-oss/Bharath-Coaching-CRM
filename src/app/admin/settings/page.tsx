@@ -13,17 +13,22 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogClose } from "@/components/ui/dialog";
-import { Save, PlusCircle, Edit, Trash2, AlertTriangle, Building2, Users, Settings, Eye, EyeOff, IndianRupee } from "lucide-react";
+import { Save, PlusCircle, Edit, Trash2, AlertTriangle, Building2, Users, Settings, Eye, EyeOff, IndianRupee, CalendarClock, Search } from "lucide-react";
 import { SharedHeader } from "@/components/layout/shared-header";
 import { db } from "@/config/firebase";
 import { doc, setDoc, collection, addDoc, updateDoc, deleteDoc, serverTimestamp, writeBatch } from "firebase/firestore";
 import { registerUser } from "@/services/authService";
+import { ensureStaffRecord } from "@/lib/staffRecord";
+import { SubjectPicker } from "@/components/academics/subject-picker";
+import { findStaffByEmail } from "@/lib/teacherSetup";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { useSettings } from "@/context/SettingsContext";
 import { useBranch } from "@/context/BranchContext";
 import { toast } from "@/hooks/use-toast";
 import { CLASSES, classLabel } from "@/config/academics";
 import { useClassFees, CLASS_FEES_DOC, type ClassFees } from "@/hooks/useClassFees";
+import { AcademicYearSettings } from "@/components/settings/academic-year-settings";
+import { getAuditUser, logAudit } from "@/lib/auditLogger";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -339,7 +344,7 @@ const BranchManagement = () => {
 
 // ─── User Management ──────────────────────────────────────────────────────────
 
-const USER_EMPTY = { name: "", email: "", rollNo: "", password: "", role: "admin", branchId: "", status: "active" };
+const USER_EMPTY = { name: "", email: "", rollNo: "", password: "", role: "admin", branchId: "", status: "active", subjects: [] as string[] };
 
 /** Turns a Firebase error into something an office admin can act on. */
 const saveErrorMessage = (err: any, isStudent: boolean): string => {
@@ -365,9 +370,17 @@ const saveErrorMessage = (err: any, isStudent: boolean): string => {
   }
 };
 
+/** Login access changes appear as "Permission Change" in Reports → Audit Trail. */
+const logPermission = (details: string) => {
+  const who = getAuditUser();
+  logAudit({ user: who?.name ?? "Unknown", role: who?.role ?? "", action: "Permission Change", module: "Users", details, branchId: who?.branchId ?? "" });
+};
+
 const UserManagement = () => {
   const { data: users, loading } = useFirestoreCollection<UserDoc>("users", null, { filterByBranch: false });
-  const { branches } = useBranch();
+  const { branches, currentBranch } = useBranch();
+  // Teacher logins: Subjects Taught lives on their Staff Directory record.
+  const { data: staffList } = useFirestoreCollection<{ id: string; email?: string; subjects?: string[] }>("staff", currentBranch);
 
   // With a single branch there is nothing to choose, so the field is hidden and
   // new users are tagged with that branch automatically. Add a second branch
@@ -380,6 +393,14 @@ const UserManagement = () => {
   const [saving,  setSaving]  = useState(false);
   const [delId,   setDelId]   = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
+  // Search by name, email or roll number; filter by role.
+  const [userSearch, setUserSearch] = useState("");
+  const [roleFilter, setRoleFilter] = useState("all");
+  const shownUsers = users.filter(u => {
+    const q = userSearch.trim().toLowerCase();
+    return (roleFilter === "all" || u.role === roleFilter) &&
+      (!q || [u.name, u.email, u.rollNo, u.role].some(f => (f ?? "").toLowerCase().includes(q)));
+  });
 
   const openAdd  = () => {
     setEditing(null);
@@ -390,7 +411,10 @@ const UserManagement = () => {
   const openEdit = (u: UserDoc) => {
     setEditing(u);
     setShowPassword(false);
-    setForm({ name: u.name, email: u.email, rollNo: u.rollNo ?? "", password: "", role: u.role, branchId: u.branchId ?? "", status: u.status });
+    setForm({
+      name: u.name, email: u.email, rollNo: u.rollNo ?? "", password: "", role: u.role, branchId: u.branchId ?? "", status: u.status,
+      subjects: findStaffByEmail(staffList, u.email)?.subjects ?? [],
+    });
     setOpen(true);
   };
 
@@ -416,6 +440,15 @@ const UserManagement = () => {
       });
       return;
     }
+    // A teacher needs subjects, or they see nothing to mark in Attendance.
+    if (form.role === "teacher" && !form.subjects.length) {
+      toast({
+        title: "Pick the teacher's subjects",
+        description: "Subjects Taught is needed so the teacher can mark subject-wise attendance.",
+        variant: "destructive",
+      });
+      return;
+    }
     if (!editing && form.password.trim().length < 6) {
       toast({
         title: "Password too short",
@@ -425,20 +458,36 @@ const UserManagement = () => {
       return;
     }
 
+    // Teacher logins also belong in the Staff Directory (/admin/hr), which is a
+    // separate collection. Falls back to the branch being viewed when the form
+    // has none, so the record lands where the admin will look for it.
+    const staffBranch = form.branchId.trim() || currentBranch || "";
+    const syncStaff = () =>
+      isStudent ? Promise.resolve(false) : ensureStaffRecord({ name, email: login, role: form.role, branchId: staffBranch, status: form.status, subjects: form.role === "teacher" ? form.subjects : undefined });
+
     setSaving(true);
     try {
       if (editing) {
         await updateDoc(doc(db, "users", editing.id), {
           name, role: form.role, branchId: form.branchId, status: form.status, updatedAt: serverTimestamp(),
         });
-        toast({ title: "User Updated" });
+        // A role or active/inactive change alters what this login can do.
+        const changes = [
+          editing.role !== form.role ? `role ${editing.role} → ${form.role}` : "",
+          editing.status !== form.status ? `status ${editing.status} → ${form.status}` : "",
+        ].filter(Boolean);
+        if (changes.length) logPermission(`Changed ${name}'s login: ${changes.join(", ")}`);
+        const added = await syncStaff();
+        toast({ title: "User Updated", description: added ? `${name} was also added to the Staff Directory.` : undefined });
       } else {
         await registerUser(login, form.password, { name, role: form.role, branchId: form.branchId.trim(), status: form.status } as any);
+        logPermission(`Created a ${form.role} login for ${name} (${login})`);
+        const added = await syncStaff();
         toast({
           title: "User Created",
           description: isStudent
             ? `${name} can sign in at /student-login with roll number ${login}.`
-            : `${name} can now log in.`,
+            : `${name} can now log in${added ? " and has been added to the Staff Directory" : ""}.`,
         });
       }
       setOpen(false);
@@ -453,7 +502,9 @@ const UserManagement = () => {
   const handleDelete = async () => {
     if (!delId) return;
     try {
+      const removed = users.find(u => u.id === delId);
       await deleteDoc(doc(db, "users", delId));
+      logPermission(`Removed the login of ${removed?.name ?? "a user"}${removed?.role ? ` (${removed.role})` : ""}`);
       toast({ title: "User Removed", description: "Firestore record deleted. Firebase Auth account remains." });
     } catch {
       toast({ title: "Error", description: "Failed to delete user.", variant: "destructive" });
@@ -464,11 +515,26 @@ const UserManagement = () => {
 
   return (
     <>
-      <div className="flex justify-end mb-3">
-        <Button size="sm" className="bg-[#1E2A4A] hover:bg-[#0D7C8F] gap-1.5" onClick={openAdd}>
+      <div className="flex flex-wrap items-center gap-2 mb-3">
+        <div className="relative flex-1 min-w-[200px]">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+          <Input autoCapitalize="off" className="pl-9 h-9" placeholder="Search name, email or roll no…"
+            value={userSearch} onChange={e => setUserSearch(e.target.value)} aria-label="Search users" />
+        </div>
+        <Select value={roleFilter} onValueChange={setRoleFilter}>
+          <SelectTrigger className="w-40 h-9"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Roles</SelectItem>
+            {ROLES.map(r => <SelectItem key={r} value={r}>{r}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Button size="sm" className="bg-[#1E2A4A] hover:bg-[#0D7C8F] gap-1.5 ml-auto" onClick={openAdd}>
           <PlusCircle className="h-4 w-4" /> Add User
         </Button>
       </div>
+      {(userSearch || roleFilter !== "all") && !loading && (
+        <p className="text-xs text-muted-foreground mb-2">{shownUsers.length} of {users.length} users</p>
+      )}
 
       <Table>
         <TableHeader className="bg-slate-50">
@@ -485,9 +551,11 @@ const UserManagement = () => {
             [...Array(4)].map((_, i) => (
               <TableRow key={i}>{[...Array(5)].map((__, j) => <TableCell key={j}><Skeleton className="h-4 w-full" /></TableCell>)}</TableRow>
             ))
-          ) : users.length === 0 ? (
-            <TableRow><TableCell colSpan={5} className="h-20 text-center text-muted-foreground">No users found.</TableCell></TableRow>
-          ) : users.map(u => (
+          ) : shownUsers.length === 0 ? (
+            <TableRow><TableCell colSpan={5} className="h-20 text-center text-muted-foreground">
+              {users.length === 0 ? "No users found." : "No users match your search."}
+            </TableCell></TableRow>
+          ) : shownUsers.map(u => (
             <TableRow key={u.id} className="hover:bg-slate-50/50">
               <TableCell className="font-semibold text-sm text-[#1E2A4A]">{u.name}</TableCell>
               {/* Students have no real address — their login is the roll number. */}
@@ -558,6 +626,15 @@ const UserManagement = () => {
                 </div>
               </div>
             )}
+            {form.role === "teacher" && (
+              <div className="space-y-1">
+                <Label className="text-xs">Subjects Taught *</Label>
+                <SubjectPicker value={form.subjects} onChange={v => setForm(p => ({ ...p, subjects: v }))} />
+                <p className="text-[11px] text-muted-foreground">
+                  Saved on the teacher&apos;s Staff Directory record. Also set them as Faculty in the Class Timetable so their periods show in Attendance.
+                </p>
+              </div>
+            )}
             {!onlyBranchId && (
               <div className="space-y-1"><Label className="text-xs">Branch ID</Label><Input placeholder="e.g. Trichy (leave blank for all)" value={form.branchId} onChange={e => setForm(p => ({ ...p, branchId: e.target.value }))} /></div>
             )}
@@ -600,6 +677,17 @@ const UserManagement = () => {
 
 export default function SettingsPage() {
   const { user } = useAuth();
+  // The academy runs from one branch, so branch settings stay out of sight.
+  // Add a second branch and the tab comes back on its own (as the header switcher does).
+  const { branches } = useBranch();
+  const multiBranch = branches.length > 1;
+
+  // A link can open a tab directly, e.g. /admin/settings?tab=academicYear.
+  const [tab, setTab] = useState("general");
+  useEffect(() => {
+    const wanted = new URLSearchParams(window.location.search).get("tab");
+    if (wanted) setTab(wanted);
+  }, []);
 
   if (user?.role !== "super_admin") {
     return (
@@ -619,11 +707,12 @@ export default function SettingsPage() {
       <SharedHeader title="System Settings" />
       <main className="p-4 md:p-6 lg:p-8 space-y-6 animate-in fade-in duration-500">
 
-        <Tabs defaultValue="general">
-          <TabsList className="grid w-full grid-cols-4">
+        <Tabs value={tab} onValueChange={setTab}>
+          <TabsList className={`grid w-full ${multiBranch ? "grid-cols-5" : "grid-cols-4"}`}>
             <TabsTrigger value="general" className="gap-1.5"><Settings className="h-4 w-4" /> General</TabsTrigger>
             <TabsTrigger value="classFees" className="gap-1.5"><IndianRupee className="h-4 w-4" /> Class Fees</TabsTrigger>
-            <TabsTrigger value="branches" className="gap-1.5"><Building2 className="h-4 w-4" /> Branches</TabsTrigger>
+            <TabsTrigger value="academicYear" className="gap-1.5"><CalendarClock className="h-4 w-4" /> Academic Year</TabsTrigger>
+            {multiBranch && <TabsTrigger value="branches" className="gap-1.5"><Building2 className="h-4 w-4" /> Branches</TabsTrigger>}
             <TabsTrigger value="users" className="gap-1.5"><Users className="h-4 w-4" /> Users</TabsTrigger>
           </TabsList>
 
@@ -647,6 +736,17 @@ export default function SettingsPage() {
             </Card>
           </TabsContent>
 
+          <TabsContent value="academicYear">
+            <Card className="border-none shadow-sm">
+              <CardHeader className="border-b py-3 px-6">
+                <CardTitle className="text-sm font-bold text-[#1E2A4A]">Academic Year</CardTitle>
+                <CardDescription>When Class 12 finishes each year. Students move to Alumni automatically after it.</CardDescription>
+              </CardHeader>
+              <CardContent className="p-6"><AcademicYearSettings /></CardContent>
+            </Card>
+          </TabsContent>
+
+          {multiBranch && (
           <TabsContent value="branches">
             <Card className="border-none shadow-sm">
               <CardHeader className="border-b py-3 px-6">
@@ -656,6 +756,7 @@ export default function SettingsPage() {
               <CardContent className="p-6"><BranchManagement /></CardContent>
             </Card>
           </TabsContent>
+          )}
 
           <TabsContent value="users">
             <Card className="border-none shadow-sm">

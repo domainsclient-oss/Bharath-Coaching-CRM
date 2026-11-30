@@ -9,10 +9,14 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { TablePager, usePaged } from "@/components/ui/table-pager";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { toast } from "@/hooks/use-toast";
+import { BackToReports } from "@/components/reports/back-to-reports";
+import { liveIssue } from "@/lib/library";
+import { PeriodFilter, usePeriod } from "@/components/reports/period-filter";
 
 interface Book {
   id: string;
@@ -47,27 +51,36 @@ export default function LibraryReportPage() {
   const { currentBranch } = useBranch();
 
   const { data: books,  loading: booksLoading  } = useFirestoreCollection<Book>("books", currentBranch);
-  const { data: issues, loading: issuesLoading } = useFirestoreCollection<BookIssue>("bookIssues", currentBranch);
+  const { data: rawIssues, loading: issuesLoading } = useFirestoreCollection<BookIssue>("bookIssues", currentBranch);
+  // Overdue and the running fine come from the due date (lib/library).
+  const issues = useMemo(() => rawIssues.map(i => liveIssue(i)), [rawIssues]);
 
   const loading = booksLoading || issuesLoading;
 
   const [statusF, setStatusF] = useState("All");
   const [typeF,   setTypeF]   = useState("All");
 
+  // Year + Month filter: a record counts in a period when it was issued or returned then.
+  const issueDates = useMemo(() => issues.flatMap(i => [i.issueDate, i.returnDate]), [issues]);
+  const period = usePeriod(issueDates);
+
   const filtered = useMemo(() =>
     issues.filter(i =>
       (statusF === "All" || i.status     === statusF) &&
-      (typeF   === "All" || i.memberType === typeF)
-    ), [issues, statusF, typeF]);
+      (typeF   === "All" || i.memberType === typeF)   &&
+      period.matchAny(i.issueDate, i.returnDate)
+    ), [issues, statusF, typeF, period]);
 
   const kpi = useMemo(() => ({
     totalBooks: books.length,
-    issued:     issues.filter(i => i.status === "Issued").length,
+    // Every book still out — overdue ones are issued too (just past their due date).
+    issued:     issues.filter(i => i.status !== "Returned").length,
     overdue:    issues.filter(i => i.status === "Overdue").length,
     returned:   issues.filter(i => i.status === "Returned").length,
   }), [books, issues]);
 
-  const totalFines = useMemo(() => issues.reduce((s, i) => s + (i.fineAmount ?? 0), 0), [issues]);
+  // Fines collected on returns + fines still building up on overdue books.
+  const totalFines = useMemo(() => issues.reduce((s, i) => s + i.fineSoFar, 0), [issues]);
 
   const catSummary = useMemo(() => {
     const map: Record<string, { total: number; available: number }> = {};
@@ -83,20 +96,24 @@ export default function LibraryReportPage() {
   const handleExport = () => {
     const headers = ["#", "Book", "Member", "Type", "Issue Date", "Due Date", "Status", "Fine"];
     const rows = filtered.map((i, idx) => [
-      idx + 1, `"${i.bookTitle}"`, `"${i.memberName}"`, i.memberType, i.issueDate, i.dueDate, i.status, i.fineAmount ?? 0,
+      idx + 1, `"${i.bookTitle}"`, `"${i.memberName}"`, i.memberType, i.issueDate, i.dueDate, i.status, i.fineSoFar,
     ]);
     const csv = [headers, ...rows].map(r => r.join(",")).join("\n");
     const blob = new Blob([csv], { type: "text/csv" });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement("a"); a.href = url; a.download = "library-report.csv"; a.click();
+    const a = document.createElement("a"); a.href = url; a.download = `library-report-${period.fileTag}.csv`; a.click();
     URL.revokeObjectURL(url);
     toast({ title: "Report Exported", description: `${filtered.length} records exported.` });
   };
+
+  // Long tables are paged (export, if any, still includes every row).
+  const pageRows = usePaged(filtered);
 
   return (
     <div className="flex flex-col min-h-screen bg-[#F5F7FA]">
       <SharedHeader title="Library Report" />
       <main className="p-4 md:p-6 lg:p-8 space-y-6 animate-in fade-in duration-500">
+        <BackToReports />
         <div className="flex items-center text-xs text-muted-foreground gap-2">
           <Link href="/admin" className="hover:text-[#0D7C8F]">Dashboard</Link>
           <ChevronRight className="h-3 w-3" />
@@ -177,6 +194,7 @@ export default function LibraryReportPage() {
                   {["All","Student","Staff"].map(t => <SelectItem key={t} value={t}>{t === "All" ? "All Members" : t}</SelectItem>)}
                 </SelectContent>
               </Select>
+              <PeriodFilter period={period} />
               <Button size="sm" className="h-8 bg-[#1E2A4A] hover:bg-[#0D7C8F] gap-1.5"
                 onClick={handleExport} disabled={loading || filtered.length === 0}>
                 <Download className="h-3.5 w-3.5" /> Export
@@ -205,20 +223,21 @@ export default function LibraryReportPage() {
                 ))
               ) : filtered.length === 0 ? (
                 <TableRow><TableCell colSpan={8} className="h-20 text-center text-muted-foreground">No records found.</TableCell></TableRow>
-              ) : filtered.map((i, idx) => (
+              ) : pageRows.items.map((i, idx) => (
                 <TableRow key={i.id} className="hover:bg-slate-50/50">
-                  <TableCell className="text-xs text-muted-foreground">{idx + 1}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground">{pageRows.start + idx + 1}</TableCell>
                   <TableCell className="font-semibold text-sm text-[#1E2A4A]">{i.bookTitle}</TableCell>
                   <TableCell className="text-sm">{i.memberName}</TableCell>
                   <TableCell><Badge className={`text-[10px] ${i.memberType === "Student" ? "bg-blue-100 text-blue-700" : "bg-purple-100 text-purple-700"}`}>{i.memberType}</Badge></TableCell>
                   <TableCell className="text-xs">{i.issueDate}</TableCell>
                   <TableCell className="text-xs">{i.dueDate}</TableCell>
                   <TableCell><Badge className={`text-[10px] ${STATUS_COLOR[i.status] ?? ""}`}>{i.status}</Badge></TableCell>
-                  <TableCell className="text-right text-sm font-semibold text-red-600">{i.fineAmount ? `₹${i.fineAmount}` : "—"}</TableCell>
+                  <TableCell className="text-right text-sm font-semibold text-red-600" title={i.status === "Overdue" ? "Fine so far — grows until the book is returned" : undefined}>{i.fineSoFar ? `₹${i.fineSoFar}${i.status === "Overdue" ? "*" : ""}` : "—"}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
+          <TablePager pager={pageRows} label="books" />
         </Card>
       </main>
     </div>

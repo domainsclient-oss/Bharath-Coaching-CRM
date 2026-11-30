@@ -11,10 +11,13 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { TablePager, usePaged } from "@/components/ui/table-pager";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { toast } from "@/hooks/use-toast";
+import { BackToReports } from "@/components/reports/back-to-reports";
+import { PeriodFilter, usePeriod } from "@/components/reports/period-filter";
 
 interface Student {
   id: string;
@@ -25,6 +28,7 @@ interface Student {
   mode: string;
   status: string;
   admissionDate: string;
+  createdAt?: unknown;
   branchId: string;
 }
 
@@ -53,34 +57,38 @@ export default function StudentsReportPage() {
   const [boardF,  setBoardF]  = useState("All");
   const [classF,  setClassF]  = useState("All");
 
+  // Year + Month filter on the admission date (record creation date when it is missing).
+  const period = usePeriod(useMemo(() => all.map(s => s.admissionDate || s.createdAt), [all]));
+  const inPeriod = useMemo(() => all.filter(s => period.match(s.admissionDate || s.createdAt)), [all, period]);
+
   const classes = useMemo(() => ["All", ...Array.from(new Set(all.map(s => s.class).filter(Boolean))).sort()], [all]);
   const boards  = BOARD_FILTER_OPTIONS;
 
   const filtered = useMemo(() =>
-    all.filter(s =>
+    inPeriod.filter(s =>
       (statusF === "All" || s.status === statusF) &&
       (boardF  === "All" || s.board  === boardF)  &&
       (classF  === "All" || s.class  === classF)  &&
       (s.name ?? "").toLowerCase().includes(search.toLowerCase())
-    ), [all, statusF, boardF, classF, search]);
+    ), [inPeriod, statusF, boardF, classF, search]);
 
   const kpi = useMemo(() => ({
-    total:        all.length,
-    active:       all.filter(s => s.status === "Active").length,
-    discontinued: all.filter(s => s.status === "Discontinued").length,
-    alumni:       all.filter(s => s.status === "Alumni").length,
-  }), [all]);
+    total:        inPeriod.length,
+    active:       inPeriod.filter(s => s.status === "Active").length,
+    discontinued: inPeriod.filter(s => s.status === "Discontinued").length,
+    alumni:       inPeriod.filter(s => s.status === "Alumni").length,
+  }), [inPeriod]);
 
   const classSummary = useMemo(() => {
     const map: Record<string, { active: number; total: number }> = {};
-    all.forEach(s => {
+    inPeriod.forEach(s => {
       if (!s.class) return;
       if (!map[s.class]) map[s.class] = { active: 0, total: 0 };
       map[s.class].total++;
       if (s.status === "Active") map[s.class].active++;
     });
     return Object.entries(map).sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }));
-  }, [all]);
+  }, [inPeriod]);
 
   const handleExport = () => {
     const headers = ["#", "Name", "App No.", "Class", "Board", "Mode", "Status", "Admission Date"];
@@ -90,15 +98,19 @@ export default function StudentsReportPage() {
     const csv = [headers, ...rows].map(r => r.join(",")).join("\n");
     const blob = new Blob([csv], { type: "text/csv" });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement("a"); a.href = url; a.download = "students-report.csv"; a.click();
+    const a = document.createElement("a"); a.href = url; a.download = `students-report-${period.fileTag}.csv`; a.click();
     URL.revokeObjectURL(url);
     toast({ title: "Report Exported", description: `${filtered.length} records exported as CSV.` });
   };
+
+  // Long tables are paged (export, if any, still includes every row).
+  const pageRows = usePaged(filtered);
 
   return (
     <div className="flex flex-col min-h-screen bg-[#F5F7FA]">
       <SharedHeader title="Students Information Report" />
       <main className="p-4 md:p-6 lg:p-8 space-y-6 animate-in fade-in duration-500">
+        <BackToReports />
         <div className="flex items-center text-xs text-muted-foreground gap-2">
           <Link href="/admin" className="hover:text-[#0D7C8F]">Dashboard</Link>
           <ChevronRight className="h-3 w-3" />
@@ -187,6 +199,7 @@ export default function StudentsReportPage() {
                   {classes.map(c => <SelectItem key={c} value={c}>{c === "All" ? "All Classes" : `Class ${c}`}</SelectItem>)}
                 </SelectContent>
               </Select>
+              <PeriodFilter period={period} className="" />
               <Button className="bg-[#1E2A4A] hover:bg-[#0D7C8F] gap-2" onClick={handleExport} disabled={loading || filtered.length === 0}>
                 <Download className="h-4 w-4" /> Export
               </Button>
@@ -223,9 +236,9 @@ export default function StudentsReportPage() {
                 ))
               ) : filtered.length === 0 ? (
                 <TableRow><TableCell colSpan={8} className="h-24 text-center text-muted-foreground">No records found.</TableCell></TableRow>
-              ) : filtered.map((s, i) => (
+              ) : pageRows.items.map((s, i) => (
                 <TableRow key={s.id} className="hover:bg-slate-50/50">
-                  <TableCell className="text-center text-xs text-muted-foreground">{i + 1}</TableCell>
+                  <TableCell className="text-center text-xs text-muted-foreground">{pageRows.start + i + 1}</TableCell>
                   <TableCell className="font-semibold text-sm text-[#1E2A4A]">{s.name}</TableCell>
                   <TableCell className="text-xs text-muted-foreground">{s.appNo ?? "-"}</TableCell>
                   <TableCell className="text-sm">{s.class ? `Class ${s.class}` : "-"}</TableCell>
@@ -237,6 +250,7 @@ export default function StudentsReportPage() {
               ))}
             </TableBody>
           </Table>
+          <TablePager pager={pageRows} label="students" />
         </Card>
       </main>
     </div>

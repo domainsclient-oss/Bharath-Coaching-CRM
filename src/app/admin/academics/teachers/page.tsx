@@ -211,7 +211,7 @@ export default function AssignClassTeachersPage() {
             <CardHeader className="bg-white border-b flex flex-row items-center justify-between py-3 px-6">
               <div>
                 <CardTitle className="text-base font-bold text-[#1E2A4A]">Class Teacher Assignments</CardTitle>
-                <p className="text-xs text-muted-foreground mt-0.5">{currentBranch} Branch · One class teacher per class</p>
+                <p className="text-xs text-muted-foreground mt-0.5">One class teacher per class</p>
               </div>
               <Button className="bg-[#1E2A4A] hover:bg-[#0D7C8F] gap-2" onClick={() => openAssign(null)}>
                 <Plus className="h-4 w-4" /> Assign Teacher
@@ -321,7 +321,7 @@ export default function AssignClassTeachersPage() {
             Are you sure you want to remove the class teacher assignment for <span className="font-semibold text-foreground">{removeTarget?.className}</span>? This cannot be undone.
           </p>
           <DialogFooter className="gap-2">
-            <Button variant="outline" onClick={() => setDeleteTarget(null)}>Cancel</Button>
+            <Button variant="outline" onClick={() => setRemoveTarget(null)}>Cancel</Button>
             <Button variant="destructive" onClick={handleRemove}>Remove</Button>
           </DialogFooter>
         </DialogContent>

@@ -90,13 +90,52 @@ service cloud.firestore {
 
     match /studentHomework/{docId} {
       allow read, write: if isStudent() && myStudentId() != '' && docId == myStudentId();
+      // Staff read the ticks to count submissions on the admin Homework page.
+      allow read: if isStaff();
     }
+
+    // ─── Online exams (student portal) ──────────────────────────────────────
+    // In-progress answers, id "<examId>_<studentId>": a student reads and writes
+    // only their own (checked on the id, so reading one that doesn't exist yet
+    // is allowed), and the record must name them and that exam.
+    match /testAttempts/{id} {
+      allow get, delete: if isStudent() && myStudentId() != ''
+                         && id.split('_').size() == 2 && id.split('_')[1] == myStudentId();
+      allow create, update: if willBeMine()
+                            && id == request.resource.data.examId + '_' + myStudentId();
+    }
+    // The marked result: written once by the student on submit, never changed
+    // or deleted by them afterwards (staff can, via the rule above).
+    match /testResults/{id} {
+      allow read: if isMine();
+      allow create: if willBeMine()
+                    && id == request.resource.data.examId + '_' + myStudentId()
+                    && request.resource.data.score is number;
+    }
+    // An uploaded answer sheet (paper-only exam), in pieces under the student's own
+    // result id. Written only before the result exists, so it can't be swapped after submitting.
+    match /testResults/{id}/chunks/{n} {
+      allow read: if isStudent() && myStudentId() != ''
+                  && id.split('_').size() == 2 && id.split('_')[1] == myStudentId();
+      allow create, update: if isStudent() && myStudentId() != ''
+                  && id.split('_').size() == 2 && id.split('_')[1] == myStudentId()
+                  && !exists(/databases/$(database)/documents/testResults/$(id));
+    }
+
+    // Study materials (links to notes, videos, question papers) shared by staff.
+    // Read-only for students; the portal shows those for their own class.
+    match /studyMaterials/{id} { allow read: if isStudent(); }
+    // Pieces of an uploaded PDF (the file is stored in the database itself).
+    match /studyMaterials/{id}/chunks/{n} { allow read: if isStudent(); }
 
     match /exams/{id}         { allow read: if isStudent(); }
     match /onlineExams/{id}   { allow read: if isStudent(); }
+    // Pieces of an online exam's uploaded question paper (PDF / image).
+    match /onlineExams/{id}/chunks/{n} { allow read: if isStudent(); }
     match /questions/{id}     { allow read: if isStudent(); }
     match /homework/{id}      { allow read: if isStudent(); }
-    match /timetable/{id}     { allow id: if isStudent(); }
+    match /timetable/{id}     { allow read: if isStudent(); }
+    match /standardTimetables/{id} { allow read: if isStudent(); }
     match /classes/{id}       { allow read: if isStudent(); }
     match /subjects/{id}      { allow read: if isStudent(); }
     match /batches/{id}       { allow read: if isStudent(); }

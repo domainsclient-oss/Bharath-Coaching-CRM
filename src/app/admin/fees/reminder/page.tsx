@@ -1,10 +1,11 @@
 "use client";
 
 import { useState, useMemo } from "react";
+import { anyDateKey } from "@/components/reports/period-filter";
 import Link from "next/link";
 import {
   ChevronRight, MessageSquare, Phone, Send, CheckCircle2,
-  Bell, Filter, IndianRupee, Loader2,
+  Bell, Filter, IndianRupee, Loader2, RotateCcw, AlarmClock, Search, ExternalLink, Check,
 } from "lucide-react";
 import { SharedHeader } from "@/components/layout/shared-header";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -22,9 +23,23 @@ import {
 import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { toast } from "@/hooks/use-toast";
+import { updateDocument } from "@/services/firestoreService";
+import { FeeReminderDialog, type FeeReminderTarget } from "@/components/followups/fee-reminder-dialog";
+import { formatDue, stateOf, useFollowUps, type FollowUpDoc } from "@/lib/followUps";
+import { DEFAULT_TEMPLATES, reminderFeeName, studentWaNumber } from "@/lib/feeReminder";
+import { Input } from "@/components/ui/input";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { TablePager, usePaged } from "@/components/ui/table-pager";
+import { studentStatus } from "@/lib/studentStatus";
+import { normalizeRollNo } from "@/lib/studentAuth";
+import { CLASSES, classNumberOf } from "@/config/academics";
+import { FEE_FOR } from "@/lib/studentFees";
+import { feeBalance, linkFees } from "@/lib/feeStudents";
 
 interface FeeDoc {
   id: string;
+  feeFor?: string;
+  description?: string;
   studentName?: string;
   name?: string;
   class?: string;
@@ -35,13 +50,23 @@ interface FeeDoc {
   status: string;
   dueDate?: string;
   branchId: string;
+  studentId?: string;
+  /** Day (YYYY-MM-DD) a reminder was last sent; null once cleared with "Send Again". */
+  reminderSentOn?: string | null;
 }
 
-const DEFAULT_TEMPLATES: Record<string, string> = {
-  default:  "Dear Parent, This is a reminder that your fee payment of ₹{balance} for {name} (Class {class}) is due on {dueDate}. Kindly pay at the earliest. — Bharath Academy",
-  overdue:  "Dear Parent, The fee payment of ₹{balance} for {name} (Class {class}) is OVERDUE since {dueDate}. Please clear immediately to avoid penalty. — Bharath Academy",
-  final:    "Dear Parent, FINAL NOTICE: ₹{balance} for {name} (Class {class}) is pending. Non-payment may result in suspension of classes. — Bharath Academy",
-};
+interface StudentDoc {
+  id: string;
+  name?: string;
+  class?: string;
+  status?: string;
+  rollNo?: string;
+  whatsapp?: string;
+  phone?: string;
+  fatherMobile?: string;
+  motherMobile?: string;
+}
+
 
 function localToday() {
   const d = new Date();
@@ -52,35 +77,103 @@ const fmt = (n: number) => `₹${(n ?? 0).toLocaleString("en-IN")}`;
 
 export default function FeesReminderPage() {
   const { currentBranch } = useBranch();
-  const { data: allFees, loading } = useFirestoreCollection<FeeDoc>(
+  const { data: rawFees, loading: feesLoading } = useFirestoreCollection<FeeDoc>(
     "fees",
     currentBranch,
     { orderByField: "createdAt", orderByDir: "desc" }
   );
+  // Due dates as "YYYY-MM-DD" — some older / sample records hold a database timestamp.
+  const allFees = useMemo(() => rawFees.map(r => ({ ...r, dueDate: anyDateKey(r.dueDate) || undefined })), [rawFees]);
 
   const [channel,     setChannel]     = useState<"whatsapp" | "sms">("whatsapp");
   const [filterType,  setFilterType]  = useState("all");
   const [template,    setTemplate]    = useState("default");
   const [selected,    setSelected]    = useState<Set<string>>(new Set());
   const [message,     setMessage]     = useState(DEFAULT_TEMPLATES.default);
-  const [sent,        setSent]        = useState<Set<string>>(new Set());
+  const [sending,     setSending]     = useState(false);
+  // Narrow the list; "Select All" then picks everyone that matches (all pages).
+  const [search,        setSearch]        = useState("");
+  const [classFilter,   setClassFilter]   = useState("all");
+  const [feeForFilter,  setFeeForFilter]  = useState("all");
+  const [studentFilter, setStudentFilter] = useState("all");
+  // WhatsApp: one chat per click (browsers block several pop-ups at once).
+  const [queue,  setQueue]  = useState<string[] | null>(null);
+  const [opened, setOpened] = useState<Set<string>>(new Set());
+
+  // Parent's WhatsApp number per student, from the student record the fee
+  // belongs to: WhatsApp number first, then the primary phone, then parents.
+  const { data: allStudents, loading: studentsLoading } = useFirestoreCollection<StudentDoc>("students", currentBranch);
+  // Wait for both, so a removed student's fee never flashes up before the student list arrives.
+  const loading = feesLoading || studentsLoading;
+  const phoneByStudent = useMemo(() => {
+    const map = new Map<string, string>();
+    allStudents.forEach(s => {
+      const num = studentWaNumber(s);
+      if (num) map.set(s.id, num);
+    });
+    return map;
+  }, [allStudents]);
 
   const today = localToday();
 
-  // Only students with a balance
-  const pendingRecords = useMemo(() => {
-    const withBalance = allFees
-      .filter(r => (r.balance ?? 0) > 0)
-      .map(r => ({
-        ...r,
-        isOverdue: !!(r.dueDate && r.dueDate < today),
-        displayName: r.studentName ?? r.name ?? "—",
-      }));
+  // Collection reminders (date + time staff should collect the balance), one per fee record.
+  const { followUps } = useFollowUps(currentBranch);
+  const reminderByFee = useMemo(() => {
+    const map = new Map<string, FollowUpDoc>();
+    followUps.forEach(f => { if (f.kind === "fee" && f.feeId) map.set(f.feeId, f); });
+    return map;
+  }, [followUps]);
+  const [reminderFor, setReminderFor] = useState<FeeReminderTarget | null>(null);
 
-    if (filterType === "overdue")  return withBalance.filter(r => r.isOverdue);
-    if (filterType === "upcoming") return withBalance.filter(r => !r.isOverdue);
-    return withBalance;
-  }, [allFees, filterType, today]);
+
+  // Fees of students on the All Students list only (Active, Discontinued, Alumni) —
+  // never a removed student's; same rule as every fee page (lib/feeStudents).
+  // Worked out live: balance from total and paid, the student's current name,
+  // class and status.
+  const linkedFees = useMemo(() => linkFees(allFees, allStudents)
+    .map(({ fee: r, student: st }) => {
+      return {
+        ...r,
+        balance: feeBalance(r),
+        isOverdue: !!(r.dueDate && r.dueDate < today),
+        studentId: st.id,
+        displayName: st.name || r.studentName || r.name || "—",
+        class: st.class || r.class,
+        rollNo: st.rollNo ?? "",
+        studentState: studentStatus(st.status),
+        waPhone: phoneByStudent.get(st.id) ?? "",
+      };
+    })
+    , [allFees, allStudents, today, phoneByStudent]);
+  const dueRecords = useMemo(() => linkedFees.filter(r => r.balance > 0), [linkedFees]);
+
+  // Sent today, as saved on the fee record (so it survives a reload) — existing students only.
+  const sent = useMemo(
+    () => new Set(linkedFees.filter(r => r.reminderSentOn === today).map(r => r.id)),
+    [linkedFees, today],
+  );
+
+  // Search + Class / Fee For / Student filters (the Overdue / Upcoming buttons apply on top).
+  const matching = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const qRoll = normalizeRollNo(q);
+    return dueRecords.filter(r =>
+      (!q || r.displayName.toLowerCase().includes(q) || (r.billNo ?? "").toLowerCase().includes(q)
+        || (!!qRoll && normalizeRollNo(r.rollNo).includes(qRoll))) &&
+      (classFilter === "all" || classNumberOf(r.class) === classFilter) &&
+      (feeForFilter === "all" || (r.feeFor ?? "") === feeForFilter) &&
+      (studentFilter === "all" || r.studentState === studentFilter));
+  }, [dueRecords, search, classFilter, feeForFilter, studentFilter]);
+
+  const pendingRecords = useMemo(() => {
+    if (filterType === "overdue")  return matching.filter(r => r.isOverdue);
+    if (filterType === "upcoming") return matching.filter(r => !r.isOverdue);
+    return matching;
+  }, [matching, filterType]);
+  const page = usePaged(pendingRecords, 25);
+
+  // A changed filter starts a fresh selection, so a bulk send only reaches what is shown.
+  const narrow = <T,>(set: (v: T) => void) => (v: T) => { set(v); setSelected(new Set()); };
 
   const handleTemplateChange = (val: string) => {
     setTemplate(val);
@@ -104,42 +197,89 @@ export default function FeesReminderPage() {
     }
   };
 
-  const handleSend = () => {
+  const handleSend = async () => {
     if (selected.size === 0) {
       toast({ title: "No students selected", description: "Select at least one student.", variant: "destructive" });
       return;
     }
+    const ids = Array.from(selected);
 
-    // For each selected, build personalised message and open WhatsApp / log SMS
+    // WhatsApp: a list to open one chat per click — each is marked Sent as it opens.
     if (channel === "whatsapp") {
-      selected.forEach(id => {
-        const r = pendingRecords.find(x => x.id === id);
-        if (!r) return;
-        const msg = message
-          .replace("{name}",    r.displayName)
-          .replace("{balance}", (r.balance ?? 0).toLocaleString("en-IN"))
-          .replace("{class}",   r.class ?? "")
-          .replace("{dueDate}", r.dueDate ?? "");
-        // Opens WhatsApp — works if phone is stored on the fee record
-        window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, "_blank");
-      });
+      setOpened(new Set());
+      setQueue(ids.filter(id => pendingRecords.some(x => x.id === id)));
+      return;
     }
 
-    setSent(prev => new Set([...prev, ...selected]));
-    toast({
-      title: `Reminders Sent via ${channel === "whatsapp" ? "WhatsApp" : "SMS"}`,
-      description: `Reminder sent to ${selected.size} student${selected.size > 1 ? "s" : ""}.`,
-    });
-    setSelected(new Set());
+    setSending(true);
+    try {
+      await Promise.all(ids.map(id => updateDocument("fees", id, { reminderSentOn: today })));
+      // No SMS service is connected to the app yet, so nothing is sent from here:
+      // the students are only marked as reminded (e.g. after texting from a phone).
+      toast({
+        title: `Marked ${ids.length} as reminded`,
+        description: "SMS sending isn't connected yet, so no SMS went out from here. Send it from your phone, or use WhatsApp.",
+      });
+      setSelected(new Set());
+    } catch {
+      toast({ title: "Could not save reminder status", description: "Please try again.", variant: "destructive" });
+    } finally {
+      setSending(false);
+    }
   };
 
-  const overdueCount  = useMemo(() => pendingRecords.filter(r => r.isOverdue).length, [pendingRecords]);
+  const messageFor = (r: (typeof pendingRecords)[number]) => message
+    .replace("{feeFor}",  reminderFeeName(r))
+    .replace("{name}",    r.displayName)
+    .replace("{balance}", (r.balance ?? 0).toLocaleString("en-IN"))
+    .replace("{class}",   r.class ?? "")
+    .replace("{dueDate}", r.dueDate ?? "");
+  const queueRows = useMemo(
+    () => (queue ?? []).map(id => dueRecords.find(r => r.id === id)).filter((r): r is (typeof dueRecords)[number] => !!r),
+    [queue, dueRecords]);
+  const nextUp = queueRows.find(r => !opened.has(r.id)) ?? null;
+  const openChat = async (r: (typeof dueRecords)[number]) => {
+    // Straight to the parent's chat when the student has a number on file;
+    // otherwise WhatsApp asks which contact to send to.
+    window.open(`https://wa.me/${r.waPhone}?text=${encodeURIComponent(messageFor(r))}`, "_blank");
+    setOpened(prev => new Set(prev).add(r.id));
+    try { await updateDocument("fees", r.id, { reminderSentOn: today }); }
+    catch { toast({ title: "Could not save the Sent mark", description: r.displayName, variant: "destructive" }); }
+  };
+  const closeQueue = () => {
+    const n = opened.size;
+    setQueue(null);
+    if (n > 0) {
+      toast({ title: "Reminders opened in WhatsApp", description: `${n} chat${n > 1 ? "s" : ""} opened. If one wasn't sent, use "Send Again" on that student.` });
+      setSelected(prev => { const next = new Set(prev); opened.forEach(id => next.delete(id)); return next; });
+    }
+  };
+
+  // Opening WhatsApp doesn't mean the message went out, so a Sent mark can be
+  // cleared: the student becomes selectable again for another send.
+  const unmarkSent = async (id: string) => {
+    try {
+      await updateDocument("fees", id, { reminderSentOn: null });
+    } catch {
+      toast({ title: "Could not clear the Sent mark", description: "Please try again.", variant: "destructive" });
+    }
+  };
+
+  const overdueCount  = useMemo(() => matching.filter(r => r.isOverdue).length, [matching]);
   const totalBalance  = useMemo(() => pendingRecords.reduce((s, r) => s + (r.balance ?? 0), 0), [pendingRecords]);
   const eligibleCount = pendingRecords.filter(r => !sent.has(r.id)).length;
 
   return (
     <div className="flex flex-col min-h-screen bg-[#F5F7FA]">
       <SharedHeader title="Fees Reminder" />
+      {currentBranch && (
+        <FeeReminderDialog
+          target={reminderFor}
+          existing={reminderFor ? reminderByFee.get(reminderFor.feeId) ?? null : null}
+          branchId={currentBranch}
+          onClose={() => setReminderFor(null)}
+        />
+      )}
       <main className="p-4 md:p-6 lg:p-8 space-y-6 animate-in fade-in duration-500 overflow-x-hidden">
 
         <div className="flex items-center text-xs text-muted-foreground gap-2">
@@ -186,9 +326,9 @@ export default function FeesReminderPage() {
               <CardContent className="p-4 flex flex-wrap gap-3 items-center">
                 <Filter className="h-4 w-4 text-muted-foreground flex-shrink-0" />
                 {[
-                  { value: "all",      label: `All Dues (${allFees.filter(r => (r.balance ?? 0) > 0).length})` },
+                  { value: "all",      label: `All Dues (${matching.length})` },
                   { value: "overdue",  label: `Overdue (${overdueCount})` },
-                  { value: "upcoming", label: `Upcoming (${allFees.filter(r => (r.balance ?? 0) > 0 && r.dueDate && r.dueDate >= today).length})` },
+                  { value: "upcoming", label: `Upcoming (${matching.filter(r => !r.isOverdue).length})` },
                 ].map(opt => (
                   <Button
                     key={opt.value}
@@ -201,6 +341,37 @@ export default function FeesReminderPage() {
                   </Button>
                 ))}
               </CardContent>
+              {/* Search + filters — Select All below then takes everyone who matches */}
+              <CardContent className="px-4 pb-4 pt-0 flex flex-wrap gap-2 items-center">
+                <div className="relative flex-1 min-w-[200px]">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                  <Input autoCapitalize="off" className="pl-9 h-9" placeholder="Search name, bill no, roll no..."
+                    value={search} onChange={e => narrow(setSearch)(e.target.value)} />
+                </div>
+                <Select value={classFilter} onValueChange={narrow(setClassFilter)}>
+                  <SelectTrigger className="h-9 w-[130px]" aria-label="Class"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Classes</SelectItem>
+                    {CLASSES.map(c => <SelectItem key={c} value={c}>Class {c}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+                <Select value={feeForFilter} onValueChange={narrow(setFeeForFilter)}>
+                  <SelectTrigger className="h-9 w-[150px]" aria-label="Fee for"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Fees</SelectItem>
+                    {FEE_FOR.map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+                <Select value={studentFilter} onValueChange={narrow(setStudentFilter)}>
+                  <SelectTrigger className="h-9 w-[150px]" aria-label="Student"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Students</SelectItem>
+                    <SelectItem value="Active">Active</SelectItem>
+                    <SelectItem value="Discontinued">Discontinued</SelectItem>
+                    <SelectItem value="Alumni">Alumni</SelectItem>
+                  </SelectContent>
+                </Select>
+              </CardContent>
             </Card>
 
             {/* Table */}
@@ -212,7 +383,9 @@ export default function FeesReminderPage() {
                     onCheckedChange={toggleAll}
                   />
                   <CardTitle className="text-sm font-semibold">
-                    {selected.size > 0 ? `${selected.size} selected` : "Select All"}
+                    {selected.size > 0
+                      ? `${selected.size} selected${page.totalPages > 1 ? " (all pages)" : ""}`
+                      : `Select All (${eligibleCount})`}
                   </CardTitle>
                 </div>
                 {selected.size > 0 && (
@@ -229,16 +402,17 @@ export default function FeesReminderPage() {
                       <TableHead className="text-right">Balance</TableHead>
                       <TableHead>Due Date</TableHead>
                       <TableHead className="text-center">Status</TableHead>
+                      <TableHead className="text-center">Collection Reminder</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {loading ? (
                       <TableRow>
-                        <TableCell colSpan={6} className="h-32 text-center">
+                        <TableCell colSpan={7} className="h-32 text-center">
                           <Loader2 className="h-6 w-6 animate-spin mx-auto text-muted-foreground" />
                         </TableCell>
                       </TableRow>
-                    ) : pendingRecords.length > 0 ? pendingRecords.map(r => (
+                    ) : pendingRecords.length > 0 ? page.items.map(r => (
                       <TableRow
                         key={r.id}
                         className={`hover:bg-slate-50/50 ${selected.has(r.id) ? "bg-blue-50/50" : ""} ${r.isOverdue ? "bg-red-50/30" : ""}`}
@@ -251,8 +425,16 @@ export default function FeesReminderPage() {
                           />
                         </TableCell>
                         <TableCell>
-                          <p className="font-semibold text-sm text-[#1E2A4A]">{r.displayName}</p>
+                          <p className="font-semibold text-sm text-[#1E2A4A]">
+                            {r.displayName}
+                            {r.studentState !== "Active" && (
+                              <Badge className={`ml-1.5 text-[10px] ${r.studentState === "Alumni" ? "bg-purple-100 text-purple-700 hover:bg-purple-100" : "bg-slate-200 text-slate-700 hover:bg-slate-200"}`}>{r.studentState}</Badge>
+                            )}
+                          </p>
                           {r.billNo && <p className="text-xs text-muted-foreground font-mono">{r.billNo}</p>}
+                          {channel === "whatsapp" && !r.waPhone && (
+                            <p className="text-[11px] text-amber-600">No phone on file — pick the contact in WhatsApp</p>
+                          )}
                         </TableCell>
                         <TableCell className="text-sm">
                           {r.class ? `Class ${r.class}` : "—"}
@@ -265,19 +447,60 @@ export default function FeesReminderPage() {
                         </TableCell>
                         <TableCell className="text-center">
                           {sent.has(r.id)
-                            ? <Badge className="bg-green-100 text-green-700 hover:bg-green-100 gap-1 text-xs"><CheckCircle2 className="h-3 w-3" /> Sent</Badge>
-                            : r.isOverdue
-                            ? <Badge className="bg-red-100 text-red-700 hover:bg-red-100 text-xs">Overdue</Badge>
-                            : <Badge className="bg-amber-100 text-amber-700 hover:bg-amber-100 text-xs">Pending</Badge>
+                            ? (
+                              <div className="flex flex-col items-center gap-1">
+                                <Badge className="bg-green-100 text-green-700 hover:bg-green-100 gap-1 text-xs"><CheckCircle2 className="h-3 w-3" /> Sent</Badge>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-6 px-2 text-[11px] text-[#0D7C8F] gap-1"
+                                  onClick={() => unmarkSent(r.id)}
+                                  title="Not actually sent? Clear the Sent mark and select the student again."
+                                >
+                                  <RotateCcw className="h-3 w-3" /> Send Again
+                                </Button>
+                              </div>
+                            )
+                            : (
+                              <div className="flex flex-col items-center gap-1">
+                                {r.isOverdue
+                                  ? <Badge className="bg-red-100 text-red-700 hover:bg-red-100 text-xs">Overdue</Badge>
+                                  : <Badge className="bg-amber-100 text-amber-700 hover:bg-amber-100 text-xs">Pending</Badge>}
+                                {r.reminderSentOn && (
+                                  <span className="text-[10px] text-muted-foreground">Last reminded {r.reminderSentOn}</span>
+                                )}
+                              </div>
+                            )
                           }
+                        </TableCell>
+                        <TableCell className="text-center">
+                          {(() => {
+                            const rem = reminderByFee.get(r.id);
+                            const state = rem ? stateOf(rem) : null;
+                            const open = () => setReminderFor({
+                              feeId: r.id, studentId: r.studentId, studentName: r.displayName,
+                              className: r.class, phone: r.waPhone ? r.waPhone.slice(-10) : "", balance: r.balance, dueDate: r.dueDate,
+                            });
+                            return rem && state !== "completed" ? (
+                              <button onClick={open} title="Edit reminder"
+                                className={`inline-flex flex-col items-center rounded-md px-2 py-1 text-[11px] hover:bg-slate-100 ${state === "overdue" ? "text-red-600" : "text-[#0D7C8F]"}`}>
+                                <span className="flex items-center gap-1 font-semibold"><AlarmClock className="h-3 w-3" /> {formatDue(rem)}</span>
+                                {state === "overdue" && <span className="text-[10px]">Overdue</span>}
+                              </button>
+                            ) : (
+                              <Button variant="outline" size="sm" className="h-7 px-2 text-[11px] gap-1" onClick={open}>
+                                <AlarmClock className="h-3 w-3" /> Set Reminder
+                              </Button>
+                            );
+                          })()}
                         </TableCell>
                       </TableRow>
                     )) : (
                       <TableRow>
-                        <TableCell colSpan={6} className="h-32 text-center text-muted-foreground">
+                        <TableCell colSpan={7} className="h-32 text-center text-muted-foreground">
                           <div className="flex flex-col items-center gap-2">
                             <Bell className="h-8 w-8 opacity-20" />
-                            <p>No pending fee records{filterType !== "all" ? ` (${filterType})` : ""}.</p>
+                            <p>{dueRecords.length === 0 ? "No pending fee records." : "No students match these filters."}</p>
                           </div>
                         </TableCell>
                       </TableRow>
@@ -285,6 +508,7 @@ export default function FeesReminderPage() {
                   </TableBody>
                 </Table>
               </div>
+              <TablePager pager={page} label="students" />
             </Card>
           </div>
 
@@ -316,6 +540,9 @@ export default function FeesReminderPage() {
                       <Phone className="h-4 w-4" /> SMS
                     </Button>
                   </div>
+                  {channel === "sms" && (
+                    <p className="text-[11px] text-amber-700">SMS isn't connected yet — this only marks students as reminded. Use WhatsApp to send from here.</p>
+                  )}
                 </div>
 
                 <div className="space-y-1">
@@ -338,14 +565,14 @@ export default function FeesReminderPage() {
                     onChange={e => setMessage(e.target.value)}
                   />
                   <p className="text-xs text-muted-foreground">
-                    Variables: {"{name}"} {"{balance}"} {"{class}"} {"{dueDate}"}
+                    Variables: {"{name}"} {"{feeFor}"} {"{balance}"} {"{class}"} {"{dueDate}"}
                   </p>
                 </div>
 
                 <Button
                   className="w-full gap-2 bg-[#0D7C8F] hover:bg-[#1E2A4A]"
                   onClick={handleSend}
-                  disabled={selected.size === 0}
+                  disabled={selected.size === 0 || sending}
                 >
                   <Send className="h-4 w-4" />
                   Send to {selected.size > 0 ? `${selected.size} student${selected.size > 1 ? "s" : ""}` : "selected"}
@@ -374,6 +601,45 @@ export default function FeesReminderPage() {
             </Card>
           </div>
         </div>
+
+        {/* WhatsApp: one chat per click */}
+        <Dialog open={!!queue} onOpenChange={v => { if (!v) closeQueue(); }}>
+          <DialogContent className="max-w-lg">
+            <DialogHeader>
+              <DialogTitle>Send Reminders on WhatsApp</DialogTitle>
+            </DialogHeader>
+            <p className="text-sm text-muted-foreground">
+              Each click opens WhatsApp with the message ready — press send there. {opened.size} of {queueRows.length} opened.
+            </p>
+            {nextUp && (
+              <div className="rounded-lg border border-green-200 bg-green-50 p-3">
+                <p className="text-xs font-semibold text-green-800 mb-1">Next: {nextUp.displayName}{nextUp.waPhone ? ` (${nextUp.waPhone})` : " — no phone, pick the contact in WhatsApp"}</p>
+                <p className="text-sm text-slate-700 whitespace-pre-wrap">{messageFor(nextUp)}</p>
+              </div>
+            )}
+            <div className="max-h-56 overflow-y-auto divide-y rounded-md border text-sm">
+              {queueRows.map(r => (
+                <div key={r.id} className="flex items-center gap-2 px-3 py-1.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate">{r.displayName}</p>
+                    <p className="text-xs text-muted-foreground">{fmt(r.balance)} due{r.waPhone ? ` · ${r.waPhone}` : " · no phone"}</p>
+                  </div>
+                  {opened.has(r.id)
+                    ? <span className="flex items-center gap-1 text-xs text-green-700"><Check className="h-3 w-3" /> Opened</span>
+                    : <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => openChat(r)}><ExternalLink className="mr-1 h-3 w-3" /> Open</Button>}
+                </div>
+              ))}
+            </div>
+            <DialogFooter className="gap-2">
+              <Button variant="outline" onClick={closeQueue}>{nextUp ? "Stop" : "Done"}</Button>
+              {nextUp && (
+                <Button className="bg-green-600 hover:bg-green-700 gap-2" onClick={() => openChat(nextUp)}>
+                  <MessageSquare className="h-4 w-4" /> Open next ({nextUp.displayName})
+                </Button>
+              )}
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       </main>
     </div>
   );

@@ -182,7 +182,7 @@ export function GlobalSearch() {
       match(
         enquiries.map((e) => ({
           id: `enquiry:${e.id}`,
-          label: text(e.name) || "Unnamed enquiry",
+          label: text(e.name) || "Unnamed lead",
           hint: hint(e.enquiryNo, e.classInterested, e.status),
           href: `/admin/leads/${e.id}`,
           haystack: buildHaystack(e.name, e.enquiryNo, e.classInterested, e.phone, e.status),
@@ -271,10 +271,10 @@ export function GlobalSearch() {
         open={open}
         onOpenChange={setOpen}
         title="Search"
-        description="Search students, staff, enquiries and admin pages."
+        description="Search students, staff, leads and admin pages."
       >
         <CommandInput
-          placeholder="Search students, staff, enquiries or pages..."
+          placeholder="Search students, staff, leads or pages..."
           className="pr-10"
           value={query}
           onValueChange={setQuery}
@@ -296,7 +296,7 @@ export function GlobalSearch() {
               {!hasResults && <CommandEmpty>No results for “{query.trim()}”.</CommandEmpty>}
               {renderGroup("Students", <GraduationCap className="h-3.5 w-3.5" />, studentResults)}
               {renderGroup("Staff", <UserCog className="h-3.5 w-3.5" />, staffResults)}
-              {renderGroup("Enquiries", <UserPlus className="h-3.5 w-3.5" />, enquiryResults)}
+              {renderGroup("Leads", <UserPlus className="h-3.5 w-3.5" />, enquiryResults)}
               {(studentResults.length > 0 ||
                 staffResults.length > 0 ||
                 enquiryResults.length > 0) &&

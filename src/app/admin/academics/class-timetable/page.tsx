@@ -2,6 +2,9 @@
 "use client";
 
 import { useState, useMemo, useEffect } from "react";
+import { useBatchSubjects } from "@/hooks/useBatchSubjects";
+import { useTimeSlotRows } from "@/hooks/useTimeSlotRows";
+import { batchNumbersFor, classBatchLabel, hasClassBatches } from "@/lib/classBatches";
 import Link from "next/link";
 import {
   Plus,
@@ -13,6 +16,7 @@ import {
   Video,
   MapPin,
   Trash2,
+  Pencil,
 } from "lucide-react";
 import { SharedHeader } from "@/components/layout/shared-header";
 import { Card, CardContent } from "@/components/ui/card";
@@ -24,7 +28,11 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SelectGroup,
+  SelectLabel,
+  SelectSeparator,
 } from "@/components/ui/select";
+import { teaches } from "@/lib/subjects";
 import {
   Dialog,
   DialogContent,
@@ -42,7 +50,7 @@ import { Calendar as DatePicker } from "@/components/ui/calendar";
 import { addDays, format, isValid, parse, startOfDay, startOfWeek } from "date-fns";
 import { cn } from "@/lib/utils";
 import { BOARDS } from "@/config/boards";
-import { CLASSES, MODE_FILTER_OPTIONS, batchClassNumber, classLabel } from "@/config/academics";
+import { ALL_BOARDS, CLASSES, MODE_FILTER_OPTIONS, batchClassNumber, classLabel } from "@/config/academics";
 import { TIME_SLOTS, DAYS, TimetableEntry } from "@/data/academicsData";
 import { formatSlot, joinTime, parseSlot, slotStartMinutes, splitTime } from "@/lib/timeSlot";
 // Spelled out in the picker; the grid keeps the short form it is sized for.
@@ -51,74 +59,13 @@ import { DAY_LABELS, dayKey } from "@/lib/timetableDay";
 import { useAuth } from "@/lib/auth-context";
 import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
-import { addDocument, deleteDocument } from "@/services/firestoreService";
+import { addDocument, deleteDocument, updateDocument } from "@/services/firestoreService";
 import { toast } from "@/hooks/use-toast";
+import { TimeField } from "@/components/timetable/time-field";
+import { StandardTimetable } from "@/components/timetable/standard-timetable";
 
 /** Fallback when a stored label cannot be read back into two times. */
 const DEFAULT_TIMES = { start: "10:00", end: "11:00" };
-
-const HOURS = Array.from({ length: 12 }, (_, i) => i + 1);
-const MINUTE_STEPS = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55];
-
-/**
- * Hour, minute and AM/PM as three plain dropdowns.
- *
- * A native <input type="time"> only shows an AM/PM box in locales whose
- * browser chrome is 12-hour, so on a 24-hour machine there was no way to say
- * afternoon. Choosing the meridiem outright removes that guesswork. The value
- * stays a 24-hour "HH:MM" string, so nothing downstream changes.
- */
-const TimeField = ({
-  id, label, value, onChange,
-}: { id: string; label: string; value: string; onChange: (next: string) => void }) => {
-  const parts = splitTime(value) ?? { hour: 12, minute: 0, meridiem: "AM" as const };
-  const set = (patch: Partial<typeof parts>) => onChange(joinTime({ ...parts, ...patch }));
-
-  // A stored time off the five-minute grid must still be selectable, or
-  // opening an existing slot would silently round it.
-  const minutes = MINUTE_STEPS.includes(parts.minute)
-    ? MINUTE_STEPS
-    : [...MINUTE_STEPS, parts.minute].sort((a, b) => a - b);
-
-  return (
-    <div className="grid gap-2">
-      <Label htmlFor={`${id}-hour`}>{label}</Label>
-      <div className="flex items-center gap-1.5">
-        <Select value={String(parts.hour)} onValueChange={(v) => set({ hour: Number(v) })}>
-          <SelectTrigger id={`${id}-hour`} className="w-[74px]" aria-label={`${label} hour`}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {HOURS.map((h) => <SelectItem key={h} value={String(h)}>{h}</SelectItem>)}
-          </SelectContent>
-        </Select>
-        <span className="font-bold text-muted-foreground">:</span>
-        <Select value={String(parts.minute)} onValueChange={(v) => set({ minute: Number(v) })}>
-          <SelectTrigger className="w-[74px]" aria-label={`${label} minute`}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {minutes.map((m) => (
-              <SelectItem key={m} value={String(m)}>{String(m).padStart(2, "0")}</SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Select
-          value={parts.meridiem}
-          onValueChange={(v) => set({ meridiem: v as "AM" | "PM" })}
-        >
-          <SelectTrigger className="w-[84px]" aria-label={`${label} AM or PM`}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="AM">AM</SelectItem>
-            <SelectItem value="PM">PM</SelectItem>
-          </SelectContent>
-        </Select>
-      </div>
-    </div>
-  );
-};
 
 const DATE_FORMAT = "dd/MM/yyyy";
 
@@ -210,9 +157,16 @@ export default function ClassTimetablePage() {
   const [selectedClassNo, setSelectedClassNo] = useState("");
   const [selectedBoard, setSelectedBoard] = useState("");
   const [modeFilter, setModeFilter] = useState("All");
+  // Standard = the fixed Day | Time | Subject chart per class + board; Detailed = the slot grid.
+  const [view, setView] = useState<"standard" | "detailed">("standard");
+  // Class 10: which standard timetable — the common one or a batch's.
+  const [stdTab, setStdTab] = useState<string>("common");
+  // Weekly grid: one batch of a class split into batches ("All" = every batch).
+  const [batchFilter, setBatchFilter] = useState("All");
   const [selectedDate, setSelectedDate] = useState(() => startOfDay(new Date()));
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [deleteEntryId, setDeleteEntryId] = useState<string | null>(null);
+  const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
 
   // Form state for new slot. Day and time are pickable, so they live here
   // rather than being fixed by whichever cell was clicked.
@@ -225,9 +179,12 @@ export default function ClassTimetablePage() {
   const [saving, setSaving] = useState(false);
 
   // Board is compared case-insensitively: older class records were not
-  // always saved in the canonical upper-case spelling.
-  const sameBoard = (c: any, board: string) =>
-    String(c.board ?? "").toUpperCase() === board.toUpperCase();
+  // always saved in the canonical upper-case spelling. A Class 1–5 batch is
+  // saved as "All Boards" and belongs under every board.
+  const sameBoard = (c: any, board: string) => {
+    const cb = String(c.board ?? "").toUpperCase();
+    return cb === board.toUpperCase() || cb === ALL_BOARDS.toUpperCase();
+  };
   const sameMode = (c: any, mode: string) =>
     String(c.mode ?? "").toLowerCase() === mode.toLowerCase();
 
@@ -269,9 +226,18 @@ export default function ClassTimetablePage() {
    * Batches whose slots the grid shows. With "All Modes" they are shown
    * together; each slot keeps its own mode badge.
    */
+  // Batch numbers of the chosen class + board (records on Classes & Subjects; Class 10 always 1–3).
+  const { subjectsFor: batchSubjectsFor } = useBatchSubjects(currentBranch);
+  const stdBatches = useMemo(() => batchNumbersFor(allClasses, selectedClassNo, selectedBoard), [allClasses, selectedClassNo, selectedBoard]);
+  // Batch numbers that have their own class record (weekly grid).
+  const recordBatches = useMemo(() => [...new Set(classBatches.map((c: any) => String(c.batchNo ?? "")).filter(Boolean))]
+    .sort((a, b) => Number(a) - Number(b)), [classBatches]);
+  useEffect(() => { setBatchFilter("All"); setStdTab("common"); }, [selectedClassNo, selectedBoard]);
   const selectedBatches = useMemo(
-    () => modeFilter === "All" ? classBatches : classBatches.filter((c: any) => sameMode(c, modeFilter)),
-    [classBatches, modeFilter]
+    () => classBatches
+      .filter((c: any) => modeFilter === "All" || sameMode(c, modeFilter))
+      .filter((c: any) => batchFilter === "All" || String(c.batchNo ?? "") === batchFilter),
+    [classBatches, modeFilter, batchFilter]
   );
   const selectedBatchIds = useMemo(
     () => new Set<string>(selectedBatches.map((c: any) => c.id)),
@@ -299,14 +265,17 @@ export default function ClassTimetablePage() {
    */
   const subjectOptions = useMemo(() => {
     const byName = (a: any, b: any) => String(a.name ?? "").localeCompare(String(b.name ?? ""));
+    // Every batch of this class + board (any mode), so the Mode filter never shrinks the list.
+    const classIds = new Set<string>(classBatches.map((c: any) => c.id));
     const linked = allSubjects.filter((s: any) =>
-      Array.isArray(s.classIds) && s.classIds.some((id: string) => selectedBatchIds.has(id))
+      Array.isArray(s.classIds) && s.classIds.some((id: string) => classIds.has(id))
     );
     return (linked.length > 0 ? linked : allSubjects).slice().sort(byName);
-  }, [allSubjects, selectedBatchIds]);
+  }, [allSubjects, classBatches]);
 
   const handleAddSlot = (day: TimetableEntry["day"], slot: string) => {
     const times = parseSlot(slot) ?? DEFAULT_TIMES;
+    setEditingEntryId(null);
     setSlotDay(day);
     setSlotStart(times.start);
     setSlotEnd(times.end);
@@ -316,7 +285,23 @@ export default function ClassTimetablePage() {
     setIsAddModalOpen(true);
   };
 
+  const handleEditSlot = (entry: TimetableEntry) => {
+    const times = parseSlot(entry.timeSlot) ?? DEFAULT_TIMES;
+    setEditingEntryId(entry.id ?? null);
+    setSlotDay(entry.day);
+    setSlotStart(times.start);
+    setSlotEnd(times.end);
+    setSlotSubjectId(entry.subjectId ?? "");
+    setSlotTeacherId(entry.teacherId ?? "");
+    setSlotMode(entry.mode === "Online" ? "Online" : "Offline");
+    setIsAddModalOpen(true);
+  };
+
   const handleSaveSlot = async () => {
+    if (recordBatches.length > 0 && batchFilter === "All") {
+      toast({ title: "Choose a batch", description: "This class is split into batches — pick the batch (Select Batch) to add the period to.", variant: "destructive" });
+      return;
+    }
     if (selectedBatches.length === 0) {
       toast({ variant: "destructive", title: "Required", description: "Choose a class and board first." });
       return;
@@ -330,7 +315,7 @@ export default function ClassTimetablePage() {
       toast({ variant: "destructive", title: "Check the time", description: "The end time must be later than the start time." });
       return;
     }
-    const taken = timetableData.find((e) => e.day === slotDay && e.timeSlot === timeSlot);
+    const taken = timetableData.find((e) => e.id !== editingEntryId && e.day === slotDay && e.timeSlot === timeSlot);
     if (taken) {
       toast({
         variant: "destructive",
@@ -343,10 +328,12 @@ export default function ClassTimetablePage() {
     try {
       const subject = allSubjects.find((s: any) => s.id === slotSubjectId);
       const teacher = allStaff.find((s: any) => s.id === slotTeacherId);
+      const existing = editingEntryId ? timetableData.find((e) => e.id === editingEntryId) : null;
       // A filtered mode names the batch. Otherwise save against the batch
       // taught in the chosen delivery mode, when there is one.
-      const batch = selectedBatches.find((c: any) => sameMode(c, slotMode)) ?? selectedBatches[0];
-      await addDocument("timetable", {
+      const batch = existing ? selectedBatches.find((c: any) => c.id === existing.classId) :
+        selectedBatches.find((c: any) => sameMode(c, slotMode)) ?? selectedBatches[0];
+      const data = {
         classId: batch.id,
         day: slotDay,
         timeSlot,
@@ -355,9 +342,14 @@ export default function ClassTimetablePage() {
         teacherId: slotTeacherId,
         teacherName: teacher?.name ?? slotTeacherId,
         mode: slotMode,
-        branchId: currentBranch,
-      });
-      toast({ title: "Slot Added", description: "Timetable updated successfully." });
+      };
+      if (editingEntryId) {
+        await updateDocument("timetable", editingEntryId, data);
+        toast({ title: "Slot Updated", description: "Timetable updated successfully." });
+      } else {
+        await addDocument("timetable", { ...data, branchId: currentBranch });
+        toast({ title: "Slot Added", description: "Timetable updated successfully." });
+      }
       setIsAddModalOpen(false);
     } catch {
       toast({ variant: "destructive", title: "Error", description: "Could not save slot." });
@@ -381,11 +373,80 @@ export default function ClassTimetablePage() {
   // Rows are the seeded slots plus any this class actually uses, in clock
   // order. Without this a slot picked outside the presets would be saved and
   // then have no row to appear in.
+  // The time rows are the same saved list as the Teacher Timetable (edited there).
+  const { rows: timeRows, replaceRow, addRow, removeRow } = useTimeSlotRows(currentBranch);
   const visibleSlots = useMemo(() => {
-    const slots = new Set<string>(TIME_SLOTS);
+    const slots = new Set<string>(timeRows);
     timetableData.forEach((e) => { if (e.timeSlot) slots.add(e.timeSlot); });
     return [...slots].sort((a, b) => slotStartMinutes(a) - slotStartMinutes(b) || a.localeCompare(b));
-  }, [timetableData]);
+  }, [timetableData, timeRows]);
+
+  const [rowEdit, setRowEdit] = useState<{ slot: string; start: string; end: string } | null>(null);
+  const [rowSaving, setRowSaving] = useState(false);
+  const openRowAdd = () => setRowEdit({ slot: "", start: "17:00", end: "18:00" });
+  const openRowEdit = (slot: string) => {
+    const times = parseSlot(slot) ?? DEFAULT_TIMES;
+    setRowEdit({ slot, start: times.start, end: times.end });
+  };
+  const rowClasses = rowEdit?.slot ? timetableData.filter((e) => e.timeSlot === rowEdit.slot) : [];
+
+  const saveRowEdit = async () => {
+    if (!rowEdit) return;
+    const next = formatSlot(rowEdit.start, rowEdit.end);
+    if (!next || rowEdit.end <= rowEdit.start) {
+      toast({ title: "Check the time", description: "End time must be after the start time.", variant: "destructive" });
+      return;
+    }
+    if (next === rowEdit.slot) {
+      setRowEdit(null);
+      return;
+    }
+    if (!rowEdit.slot) {
+      if (visibleSlots.includes(next)) {
+        toast({ title: "Already there", description: `${next} is already a row.` });
+        return;
+      }
+      setRowSaving(true);
+      try {
+        await addRow(next);
+        toast({ title: "Time row added", description: next });
+        setRowEdit(null);
+      } catch (err: any) {
+        toast({ title: "Could not add the row", description: err?.message, variant: "destructive" });
+      } finally {
+        setRowSaving(false);
+      }
+      return;
+    }
+    setRowSaving(true);
+    try {
+      await Promise.all(rowClasses.map((e) => updateDocument("timetable", e.id, { timeSlot: next })));
+      await replaceRow(rowEdit.slot, next);
+      toast({
+        title: "Time updated",
+        description: rowClasses.length ? `${rowClasses.length} slot${rowClasses.length > 1 ? "s" : ""} moved to ${next}.` : `Row set to ${next}.`,
+      });
+      setRowEdit(null);
+    } catch (err: any) {
+      toast({ title: "Could not update the time", description: err?.message, variant: "destructive" });
+    } finally {
+      setRowSaving(false);
+    }
+  };
+
+  const deleteRow = async () => {
+    if (!rowEdit?.slot || rowClasses.length) return;
+    setRowSaving(true);
+    try {
+      await removeRow(rowEdit.slot);
+      toast({ title: "Time row removed", description: rowEdit.slot });
+      setRowEdit(null);
+    } catch (err: any) {
+      toast({ title: "Could not remove the row", description: err?.message, variant: "destructive" });
+    } finally {
+      setRowSaving(false);
+    }
+  };
 
   const loading = classesLoading || ttLoading;
 
@@ -404,15 +465,30 @@ export default function ClassTimetablePage() {
             <span className="font-medium text-foreground">Class Timetable</span>
           </div>
           <div className="flex items-center justify-between">
-            <h2 className="text-2xl font-bold text-[#1E2A4A]">Weekly Schedule</h2>
+            <div className="flex rounded-lg border bg-white p-1">
+              {([["standard", "Standard Timetable"], ["detailed", "Detailed Timetable"]] as const).map(([v, label]) => (
+                <button
+                  key={v}
+                  onClick={() => setView(v)}
+                  className={cn(
+                    "px-4 py-1.5 text-sm rounded-md transition-colors",
+                    view === v ? "bg-[#0D7C8F] text-white font-semibold" : "text-[#1E2A4A] hover:bg-slate-50"
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             <div className="flex items-center gap-2">
+              {view === "detailed" && (
               <Button
                 className="gap-2 bg-[#0D7C8F] hover:bg-[#0D7C8F]/90"
                 disabled={selectedBatches.length === 0}
-                onClick={() => handleAddSlot(DAYS[0], TIME_SLOTS[0])}
+                onClick={() => handleAddSlot(DAYS[0], timeRows[0] ?? TIME_SLOTS[0])}
               >
                 <Plus className="h-4 w-4" /> Add Slot
               </Button>
+              )}
               <Button variant="outline" className="gap-2" onClick={() => window.print()}>
                 <Printer className="h-4 w-4" /> Print Timetable
               </Button>
@@ -462,6 +538,7 @@ export default function ClassTimetablePage() {
                   </Select>
                 )}
               </div>
+              {view === "detailed" && (<>
               <div className="grid gap-2">
                 <Label htmlFor="tt-mode" className="text-xs font-bold uppercase text-muted-foreground">Select Mode</Label>
                 <Select value={modeFilter} onValueChange={setModeFilter} disabled={classBatches.length === 0}>
@@ -475,16 +552,62 @@ export default function ClassTimetablePage() {
                   </SelectContent>
                 </Select>
               </div>
+              {recordBatches.length > 0 && (
+                <div className="grid gap-2">
+                  <Label htmlFor="tt-batch" className="text-xs font-bold uppercase text-muted-foreground">Select Batch</Label>
+                  <Select value={batchFilter} onValueChange={setBatchFilter}>
+                    <SelectTrigger id="tt-batch" className="h-10"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="All">All Batches</SelectItem>
+                      {recordBatches.map(b => <SelectItem key={b} value={b}>{classBatchLabel(b)}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
               <div className="grid gap-2">
                 <Label htmlFor="tt-date" className="text-xs font-bold uppercase text-muted-foreground">Select Date</Label>
                 <DateField id="tt-date" value={selectedDate} onChange={setSelectedDate} />
               </div>
+              </>)}
             </div>
           </CardContent>
         </Card>
 
-        {/* Timetable Grid */}
-        {loading ? (
+        {/* Standard timetable (Day | Time | Subject) */}
+        {view === "standard" ? (
+          classesLoading ? (
+            <Skeleton className="h-96 w-full" />
+          ) : selectedClassNo && selectedBoard ? (
+            <div className="space-y-3">
+              {/* Class 10: the common timetable, plus each batch's own Science / Maths timetable */}
+              {stdBatches.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 print:hidden">
+                  <div className="flex rounded-md border bg-white p-0.5">
+                    {["common", ...stdBatches].map(t => (
+                      <button key={t} type="button" onClick={() => setStdTab(t)}
+                        className={`rounded px-3 py-1.5 text-sm ${stdTab === t ? "bg-[#0D7C8F] text-white font-semibold" : "text-[#1E2A4A] hover:bg-slate-50"}`}>
+                        {t === "common" ? "Common" : classBatchLabel(t)}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {stdTab === "common"
+                      ? "Timetable for every Class 10 student."
+                      : batchSubjectsFor(selectedClassNo, selectedBoard).subjects
+                        ? `${batchSubjectsFor(selectedClassNo, selectedBoard).subjects!.join(" & ")} classes and tests for ${classBatchLabel(stdTab)} students only.`
+                        : `Timetable for ${classBatchLabel(stdTab)} students only (every subject).`}
+                  </p>
+                </div>
+              )}
+              <StandardTimetable classNumber={selectedClassNo} board={selectedBoard} branchId={currentBranch} editable
+                batch={stdBatches.length > 0 && stdTab !== "common" && stdBatches.includes(stdTab) ? stdTab : undefined} />
+            </div>
+          ) : (
+            <Card className="border-none shadow-sm">
+              <CardContent className="py-16 text-center text-muted-foreground">Choose a class and board.</CardContent>
+            </Card>
+          )
+        ) : /* Timetable Grid */ loading ? (
           <Skeleton className="h-96 w-full" />
         ) : allClasses.length === 0 ? (
           <Card className="border-none shadow-sm">
@@ -514,7 +637,7 @@ export default function ClassTimetablePage() {
               <div className="flex items-center gap-3">
                 <Calendar className="h-5 w-5 text-[#0D7C8F]" />
                 <div>
-                  <h3 className="font-bold">{classLabel(selectedClassNo)} — Weekly Schedule</h3>
+                  <h3 className="font-bold">{classLabel(selectedClassNo)}</h3>
                   <p className="text-xs text-white/70">
                     Week of {format(weekDates[DAYS[0]], "d MMM")} – {format(weekDates[DAYS[DAYS.length - 1]], "d MMM yyyy")}
                   </p>
@@ -555,10 +678,14 @@ export default function ClassTimetablePage() {
                   {visibleSlots.map((slot) => (
                     <tr key={slot} className="group">
                       <td className="border p-3 text-center bg-slate-50/50">
-                        <div className="flex flex-col items-center gap-1">
+                        <button type="button" title="Edit this time row" onClick={() => openRowEdit(slot)}
+                          className="group w-full rounded-md p-1 flex flex-col items-center gap-1 hover:bg-white hover:ring-1 hover:ring-[#0D7C8F]/30 transition-colors print:pointer-events-none">
                           <Clock className="h-3 w-3 text-muted-foreground" />
                           <span className="text-[10px] font-bold text-slate-600">{slot}</span>
-                        </div>
+                          <span className="flex items-center gap-0.5 text-[9px] font-semibold text-[#0D7C8F] opacity-60 group-hover:opacity-100 print:hidden">
+                            <Pencil className="h-2.5 w-2.5" /> Edit
+                          </span>
+                        </button>
                       </td>
                       {DAYS.map((day) => {
                         const entry = timetableData.find((e) => e.day === day && e.timeSlot === slot);
@@ -573,14 +700,26 @@ export default function ClassTimetablePage() {
                                   <Badge variant="secondary" className="text-[9px] font-bold bg-[#1E2A4A]/5 text-[#1E2A4A] px-1.5 py-0 border-none">
                                     {entry.subjectName}
                                   </Badge>
-                                  <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    className="h-5 w-5 rounded-full opacity-0 group-hover/cell:opacity-100 text-red-500 print:hidden"
-                                    onClick={() => setDeleteEntryId(entry.id!)}
-                                  >
-                                    <Trash2 className="h-3 w-3" />
-                                  </Button>
+                                  <div className="flex items-center gap-0.5 print:hidden">
+                                    <Button
+                                      variant="ghost"
+                                      size="icon"
+                                      title="Edit slot"
+                                      className="h-5 w-5 rounded-full opacity-0 group-hover/cell:opacity-100 text-[#0D7C8F]"
+                                      onClick={() => handleEditSlot(entry)}
+                                    >
+                                      <Pencil className="h-3 w-3" />
+                                    </Button>
+                                    <Button
+                                      variant="ghost"
+                                      size="icon"
+                                      title="Delete slot"
+                                      className="h-5 w-5 rounded-full opacity-0 group-hover/cell:opacity-100 text-red-500"
+                                      onClick={() => setDeleteEntryId(entry.id!)}
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                    </Button>
+                                  </div>
                                 </div>
                                 <div className="space-y-1">
                                   <p className="text-[10px] font-medium text-slate-500 truncate">{entry.teacherName}</p>
@@ -613,6 +752,12 @@ export default function ClassTimetablePage() {
                 </tbody>
               </table>
             </div>
+            <div className="flex items-center justify-between gap-2 border-t bg-slate-50/60 px-4 py-2 print:hidden">
+              <span className="text-xs text-muted-foreground">{visibleSlots.length} time row{visibleSlots.length !== 1 ? "s" : ""} · click a time to edit or remove it</span>
+              <Button variant="outline" size="sm" className="h-8 gap-1.5" onClick={openRowAdd}>
+                <Plus className="h-3.5 w-3.5" /> Add Time Row
+              </Button>
+            </div>
           </Card>
         )}
 
@@ -632,11 +777,46 @@ export default function ClassTimetablePage() {
           </DialogContent>
         </Dialog>
 
+        {/* Edit a time row */}
+        <Dialog open={!!rowEdit} onOpenChange={(v) => { if (!v && !rowSaving) setRowEdit(null); }}>
+          <DialogContent className="sm:max-w-[420px]">
+            <DialogHeader>
+              <DialogTitle className="text-[#1E2A4A]">{rowEdit?.slot ? "Edit Time" : "Add Time Row"}</DialogTitle>
+              <DialogDescription>
+                {rowEdit?.slot
+                  ? <>This changes the row and moves {rowClasses.length} slot{rowClasses.length !== 1 ? "s" : ""} in it to the new time.</>
+                  : <>A new time row for the detailed timetable grid.</>}
+              </DialogDescription>
+            </DialogHeader>
+            {rowEdit && (
+              <div className="flex flex-wrap gap-4 py-2">
+                <TimeField id="class-row-start" label="Start" value={rowEdit.start} onChange={v => setRowEdit(r => r && { ...r, start: v })} />
+                <TimeField id="class-row-end" label="End" value={rowEdit.end} onChange={v => setRowEdit(r => r && { ...r, end: v })} />
+              </div>
+            )}
+            <DialogFooter className="gap-2 sm:justify-between">
+              {rowEdit?.slot ? (
+                <Button variant="ghost" className="text-red-600 hover:text-red-700 hover:bg-red-50 gap-1.5" onClick={deleteRow}
+                  disabled={rowSaving || rowClasses.length > 0}
+                  title={rowClasses.length ? "Move or remove the slots in this row first" : "Remove this time row"}>
+                  <Trash2 className="h-4 w-4" /> Remove this row
+                </Button>
+              ) : <span />}
+              <div className="flex gap-2">
+                <Button variant="outline" onClick={() => setRowEdit(null)} disabled={rowSaving}>Cancel</Button>
+                <Button className="bg-[#0D7C8F] hover:bg-[#0D7C8F]/90" onClick={saveRowEdit} disabled={rowSaving}>
+                  {rowSaving ? "Saving..." : rowEdit?.slot ? "Save Time" : "Add Row"}
+                </Button>
+              </div>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
         {/* Add Slot Modal */}
         <Dialog open={isAddModalOpen} onOpenChange={setIsAddModalOpen}>
           <DialogContent className="sm:max-w-[425px] max-h-[85vh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>Add Schedule Slot</DialogTitle>
+              <DialogTitle>{editingEntryId ? "Edit Schedule Slot" : "Add Schedule Slot"}</DialogTitle>
               <DialogDescription>
                 {DAY_LABELS[slotDay]}, {formatSlot(slotStart, slotEnd) ?? "set a valid time"}
               </DialogDescription>
@@ -664,7 +844,7 @@ export default function ClassTimetablePage() {
                 ) : subjectOptions.length === 0 ? (
                   <p className="rounded-md border border-dashed p-3 text-sm text-muted-foreground">
                     No subjects yet.{" "}
-                    <Link href="/admin/academics/subjects" className="font-medium text-[#0D7C8F] hover:underline">
+                    <Link href="/admin/academics/classes?tab=subjects" className="font-medium text-[#0D7C8F] hover:underline">
                       Add subjects
                     </Link>{" "}
                     to fill this list.
@@ -691,9 +871,43 @@ export default function ClassTimetablePage() {
                     <SelectValue placeholder="Select Faculty" />
                   </SelectTrigger>
                   <SelectContent>
-                    {allStaff.filter((s: any) => s.role === "Teacher").map((t: any) => (
-                      <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>
-                    ))}
+                    {(() => {
+                      // Teachers who teach the chosen subject first; the rest
+                      // stay pickable underneath (e.g. a substitute).
+                      const teachers = allStaff.filter((s: any) => s.role === "Teacher");
+                      const subjectName = allSubjects.find((s: any) => s.id === slotSubjectId)?.name;
+                      const match = subjectName ? teachers.filter((t: any) => teaches(t, subjectName)) : [];
+                      if (!subjectName || match.length === 0) {
+                        return (
+                          <>
+                            {subjectName && (
+                              <SelectGroup>
+                                <SelectLabel className="text-xs font-normal text-amber-700">No teacher has {subjectName} in their profile</SelectLabel>
+                              </SelectGroup>
+                            )}
+                            {teachers.map((t: any) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}
+                          </>
+                        );
+                      }
+                      const others = teachers.filter((t: any) => !match.includes(t));
+                      return (
+                        <>
+                          <SelectGroup>
+                            <SelectLabel className="text-xs">Teaches {subjectName}</SelectLabel>
+                            {match.map((t: any) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}
+                          </SelectGroup>
+                          {others.length > 0 && (
+                            <>
+                              <SelectSeparator />
+                              <SelectGroup>
+                                <SelectLabel className="text-xs text-muted-foreground">Other teachers</SelectLabel>
+                                {others.map((t: any) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}
+                              </SelectGroup>
+                            </>
+                          )}
+                        </>
+                      );
+                    })()}
                   </SelectContent>
                 </Select>
               </div>
@@ -715,14 +929,20 @@ export default function ClassTimetablePage() {
                 </RadioGroup>
               </div>
             </div>
-            <DialogFooter>
+            <DialogFooter className="gap-2 sm:justify-between">
+              {editingEntryId ? (
+                <Button variant="ghost" className="text-red-600 hover:text-red-700 hover:bg-red-50 gap-1.5"
+                  onClick={() => { setDeleteEntryId(editingEntryId); setIsAddModalOpen(false); }}>
+                  <Trash2 className="h-4 w-4" /> Remove
+                </Button>
+              ) : <span />}
               <Button
                 type="button"
-                className="bg-[#0D7C8F] w-full"
+                className="bg-[#0D7C8F]"
                 onClick={handleSaveSlot}
                 disabled={saving}
               >
-                {saving ? "Saving..." : "Update Timetable"}
+                {saving ? "Saving..." : editingEntryId ? "Save Changes" : "Update Timetable"}
               </Button>
             </DialogFooter>
           </DialogContent>

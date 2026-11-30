@@ -9,10 +9,13 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { TablePager, usePaged } from "@/components/ui/table-pager";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { toast } from "@/hooks/use-toast";
+import { BackToReports } from "@/components/reports/back-to-reports";
+import { PeriodFilter, usePeriod } from "@/components/reports/period-filter";
 
 interface InventoryItem {
   id: string;
@@ -23,6 +26,7 @@ interface InventoryItem {
   availableStock: number;
   minStockLevel: number;
   lastRestockedDate?: string;
+  createdAt?: unknown;
   branchId: string;
 }
 
@@ -48,20 +52,27 @@ export default function InventoryReportPage() {
 
   const categories = useMemo(() => ["All", ...Array.from(new Set(items.map(i => i.category).filter(Boolean))).sort()], [items]);
 
+  // Year + Month filter on the last restock (purchase) date, or when the item was added.
+  const itemDates = useMemo(() => items.flatMap(i => [i.lastRestockedDate, i.createdAt]), [items]);
+  const period = usePeriod(itemDates);
+
   const filtered = useMemo(() =>
     items.filter(i =>
       (catF   === "All" || i.category === catF) &&
+      period.matchAny(i.lastRestockedDate, i.createdAt) &&
       (stockF === "All" ||
         (stockF === "Low"  && i.availableStock <= i.minStockLevel && i.availableStock > 0) ||
         (stockF === "Out"  && i.availableStock === 0) ||
         (stockF === "OK"   && i.availableStock > i.minStockLevel))
-    ), [items, catF, stockF]);
+    ), [items, catF, stockF, period]);
 
   const kpi = useMemo(() => ({
     total:    items.length,
     stock:    items.reduce((s, i) => s + (i.totalStock ?? 0), 0),
     issued:   records.filter(r => r.status === "Issued").length,
-    lowStock: items.filter(i => i.availableStock <= i.minStockLevel).length,
+    // Same rule as the "Low" filter: running low but not out of stock (out of stock has its own count).
+    lowStock: items.filter(i => i.availableStock <= i.minStockLevel && i.availableStock > 0).length,
+    outOfStock: items.filter(i => (i.availableStock ?? 0) <= 0).length,
   }), [items, records]);
 
   const catSummary = useMemo(() => {
@@ -84,15 +95,19 @@ export default function InventoryReportPage() {
     const csv = [headers, ...rows].map(r => r.join(",")).join("\n");
     const blob = new Blob([csv], { type: "text/csv" });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement("a"); a.href = url; a.download = "inventory-report.csv"; a.click();
+    const a = document.createElement("a"); a.href = url; a.download = `inventory-report-${period.fileTag}.csv`; a.click();
     URL.revokeObjectURL(url);
     toast({ title: "Report Exported", description: `${filtered.length} items exported.` });
   };
+
+  // Long tables are paged (export, if any, still includes every row).
+  const pageRows = usePaged(filtered);
 
   return (
     <div className="flex flex-col min-h-screen bg-[#F5F7FA]">
       <SharedHeader title="Inventory Report" />
       <main className="p-4 md:p-6 lg:p-8 space-y-6 animate-in fade-in duration-500">
+        <BackToReports />
         <div className="flex items-center text-xs text-muted-foreground gap-2">
           <Link href="/admin" className="hover:text-[#0D7C8F]">Dashboard</Link>
           <ChevronRight className="h-3 w-3" />
@@ -106,7 +121,7 @@ export default function InventoryReportPage() {
             { label: "Total Items",   value: kpi.total,    color: "text-[#1E2A4A]", bg: "bg-blue-100",  icon: Package       },
             { label: "Total Stock",   value: kpi.stock,    color: "text-teal-600",  bg: "bg-teal-100",  icon: Box           },
             { label: "Active Issues", value: kpi.issued,   color: "text-purple-600",bg: "bg-purple-100",icon: ArrowLeftRight },
-            { label: "Low Stock",     value: kpi.lowStock, color: "text-amber-600", bg: "bg-amber-100", icon: AlertTriangle  },
+            { label: "Low / Out of Stock", value: `${kpi.lowStock} / ${kpi.outOfStock}`, color: "text-amber-600", bg: "bg-amber-100", icon: AlertTriangle  },
           ].map(c => {
             const Icon = c.icon;
             return (
@@ -173,6 +188,7 @@ export default function InventoryReportPage() {
                   <SelectItem value="Out">Out of Stock</SelectItem>
                 </SelectContent>
               </Select>
+              <PeriodFilter period={period} />
               <Button size="sm" className="h-8 bg-[#1E2A4A] hover:bg-[#0D7C8F] gap-1.5"
                 onClick={handleExport} disabled={loading || filtered.length === 0}>
                 <Download className="h-3.5 w-3.5" /> Export
@@ -201,12 +217,12 @@ export default function InventoryReportPage() {
                 ))
               ) : filtered.length === 0 ? (
                 <TableRow><TableCell colSpan={8} className="h-20 text-center text-muted-foreground">No items found.</TableCell></TableRow>
-              ) : filtered.map((item, i) => {
+              ) : pageRows.items.map((item, i) => {
                 const pct = item.totalStock > 0 ? Math.round((item.availableStock / item.totalStock) * 100) : 0;
                 const isLow = item.availableStock <= item.minStockLevel;
                 return (
                   <TableRow key={item.id} className={`hover:bg-slate-50/50 ${isLow ? "bg-amber-50/20" : ""}`}>
-                    <TableCell className="text-xs text-muted-foreground">{i + 1}</TableCell>
+                    <TableCell className="text-xs text-muted-foreground">{pageRows.start + i + 1}</TableCell>
                     <TableCell>
                       <div className="flex items-center gap-1.5">
                         <span className="font-semibold text-sm text-[#1E2A4A]">{item.name}</span>
@@ -233,6 +249,7 @@ export default function InventoryReportPage() {
               })}
             </TableBody>
           </Table>
+          <TablePager pager={pageRows} label="items" />
         </Card>
       </main>
     </div>

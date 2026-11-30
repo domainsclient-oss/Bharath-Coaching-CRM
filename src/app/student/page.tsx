@@ -87,7 +87,6 @@ export default function StudentDashboard() {
                   <Progress value={course.progress} className="h-2" />
                   <div className="flex justify-between text-[10px] text-muted-foreground uppercase font-bold">
                     <span>{course.progress}% Completed</span>
-                    <span>Current Grade: {course.grade}</span>
                   </div>
                 </div>
               ))}

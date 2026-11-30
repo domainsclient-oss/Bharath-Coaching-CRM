@@ -9,7 +9,21 @@ export const UNKNOWN_BATCH = "—";
 interface HasEnrolmentDates {
   admissionDate?: string;
   discontinuedDate?: string;
+  completedDate?: string;
 }
+
+/**
+ * Alumni are students with status "Alumni", set by the student lifecycle —
+ * either on completing Class 12 or via "Move to Alumni" from any class. Discontinued students are not alumni — they
+ * are in Leads until reactivated.
+ */
+export const isAlumni = (s: { status?: string }) => s.status === "Alumni";
+
+/**
+ * The day a student passed out. Records made with the old Manage Alumni form
+ * kept it in discontinuedDate, so fall back to that.
+ */
+export const alumniDate = (s: HasEnrolmentDates): string | undefined => s.completedDate || s.discontinuedDate;
 
 /**
  * Batch year — the year the student left, else the year they joined.
@@ -21,7 +35,7 @@ interface HasEnrolmentDates {
  * Anything that is not a four-digit year is reported as UNKNOWN_BATCH instead.
  */
 export function batchYear(s: HasEnrolmentDates): string {
-  const raw = s.discontinuedDate || s.admissionDate || "";
+  const raw = s.completedDate || s.discontinuedDate || s.admissionDate || "";
   const year = String(raw).slice(0, 4);
   return /^\d{4}$/.test(year) ? year : UNKNOWN_BATCH;
 }

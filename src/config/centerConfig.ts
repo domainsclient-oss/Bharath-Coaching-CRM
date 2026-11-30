@@ -7,13 +7,13 @@
 
 const centerConfig = {
   // --- Branding ---
-  centerName: "Bharath Academy",
+  centerName: "Bharath Coaching Centre",
   logo: "/logo.png", // Path to the logo in the /public folder
 
   // --- Contact & Address ---
   phone: "+91 98765 43210",
   email: "contact@bharathacademy.com",
-  address: "123 Srirangam, Trichy, Tamil Nadu 620006, India",
+  address: "C-109, 2nd Floor, 5th Cross, Thillainagar (East)",
 
   // --- Theme (HSL Color Space values only - no hsl() wrapper) ---
   theme: {

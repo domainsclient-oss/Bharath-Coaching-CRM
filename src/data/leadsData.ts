@@ -1,5 +1,5 @@
 
-export type LeadStatus = "New" | "Contacted" | "Interested" | "Demo Scheduled" | "Admitted" | "Not Interested";
+export type LeadStatus = "Discontinued" | "New" | "Contacted" | "Interested" | "Demo Scheduled" | "Admitted" | "Not Interested";
 
 export type LeadSource = 
   | "Walk-in" 
@@ -12,7 +12,8 @@ export type LeadSource =
   | "Pamphlet" 
   | "Google (SEO)" 
   | "Website" 
-  | "Old Students";
+  | "Old Students"
+  | "Meta Ads";
 
 export interface Lead {
   id: string;
@@ -38,6 +39,7 @@ export interface Lead {
 }
 
 export const LEAD_STATUSES: LeadStatus[] = [
+  "Discontinued",
   "New",
   "Contacted",
   "Interested",
@@ -57,7 +59,8 @@ export const SOURCE_COLORS: Record<LeadSource, string> = {
   "Pamphlet": "bg-slate-100 text-slate-700 border-slate-200",
   "Google (SEO)": "bg-teal-100 text-teal-700 border-teal-200",
   "Website": "bg-cyan-100 text-cyan-700 border-cyan-200",
-  "Old Students": "bg-rose-100 text-rose-700 border-rose-200"
+  "Old Students": "bg-rose-100 text-rose-700 border-rose-200",
+  "Meta Ads": "bg-sky-100 text-sky-700 border-sky-200"
 };
 
 export const mockLeads: Lead[] = [

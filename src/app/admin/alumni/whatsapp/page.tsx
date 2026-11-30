@@ -26,7 +26,7 @@ import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/hooks/use-toast";
-import { batchYear, UNKNOWN_BATCH } from "@/lib/alumni";
+import { batchYear, isAlumni, UNKNOWN_BATCH } from "@/lib/alumni";
 
 // ── Template definitions ──────────────────────────────────────────────────────
 
@@ -68,6 +68,7 @@ interface AlumniDoc {
   email?: string;
   admissionDate?: string;
   discontinuedDate?: string;
+  completedDate?: string;
   status: string;
   branchId: string;
 }
@@ -86,7 +87,7 @@ export default function WhatsAppAlumniPage() {
   // number, so coerce them to strings once here instead of at every use.
   const alumni = useMemo(
     () => allStudents
-      .filter(s => s.status === "Discontinued" || s.status === "Alumni")
+      .filter(isAlumni)
       .map(s => ({
         ...s,
         name: String(s.name ?? "").trim() || "Unnamed",
@@ -311,7 +312,7 @@ export default function WhatsAppAlumniPage() {
                   ))
                 ) : filtered.length === 0 ? (
                   <div className="py-12 text-center text-sm text-muted-foreground">
-                    {alumni.length === 0 ? `No alumni found for ${currentBranch}.` : "No alumni match the filters."}
+                    {alumni.length === 0 ? "No alumni found." : "No alumni match the filters."}
                   </div>
                 ) : filtered.map(a => (
                   <div

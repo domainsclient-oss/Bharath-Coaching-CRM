@@ -3,7 +3,7 @@
 import { useState, useMemo } from "react";
 import Link from "next/link";
 import {
-  ChevronRight, BarChart3, Users, CheckCircle2, XCircle, TrendingUp,
+  ChevronRight, BarChart3, Users, CheckCircle2, XCircle,
 } from "lucide-react";
 import { SharedHeader } from "@/components/layout/shared-header";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -17,24 +17,12 @@ import {
 import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 
-const GRADE_COLORS: Record<string, string> = {
-  "A+": "bg-green-100 text-green-700",
-  "A":  "bg-green-100 text-green-600",
-  "B+": "bg-blue-100 text-blue-700",
-  "B":  "bg-blue-100 text-blue-600",
-  "C+": "bg-amber-100 text-amber-700",
-  "C":  "bg-amber-100 text-amber-600",
-  "D":  "bg-orange-100 text-orange-600",
-  "F":  "bg-red-100 text-red-600",
-};
-
-const ALL_GRADES = ["A+", "A", "B+", "B", "C+", "C", "D", "F"];
 
 export default function ExamReportPage() {
   const { currentBranch } = useBranch();
 
   const { data: allExams } = useFirestoreCollection<any>("exams", currentBranch, { orderByField: "date", orderByDir: "desc" });
-  const { data: allMarks } = useFirestoreCollection<any>("marks", currentBranch, { filterByBranch: false });
+  const { data: allMarks } = useFirestoreCollection<any>("marks", currentBranch, { orderByField: "date" });
 
   const branchExams = useMemo(
     () => allExams.filter((e: any) => e.status === "Completed"),
@@ -73,16 +61,6 @@ export default function ExamReportPage() {
     ? Math.min(...presentStudents.map(m => m.marksObtained))
     : 0;
 
-  // Grade distribution
-  const gradeDist = useMemo(() => {
-    const counts: Record<string, number> = {};
-    ALL_GRADES.forEach(g => (counts[g] = 0));
-    presentStudents.forEach(m => {
-      if (m.grade) counts[m.grade] = (counts[m.grade] ?? 0) + 1;
-    });
-    const max = Math.max(...Object.values(counts), 1);
-    return ALL_GRADES.map(g => ({ grade: g, count: counts[g], pct: Math.round((counts[g] / max) * 100) }));
-  }, [presentStudents]);
 
   // Sorted student results
   const sortedResults = useMemo(
@@ -203,35 +181,6 @@ export default function ExamReportPage() {
               ))}
             </div>
 
-            {/* Grade distribution */}
-            <Card className="border-none shadow-sm">
-              <CardHeader className="bg-slate-50 border-b py-3 px-6">
-                <CardTitle className="text-base flex items-center gap-2">
-                  <TrendingUp className="h-4 w-4 text-[#0D7C8F]" />
-                  Grade Distribution
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="p-6">
-                <div className="flex items-end gap-3 h-36">
-                  {gradeDist.map(g => (
-                    <div key={g.grade} className="flex-1 flex flex-col items-center gap-1">
-                      <span className="text-xs font-semibold text-muted-foreground">{g.count}</span>
-                      <div
-                        className={`w-full rounded-t-sm transition-all ${
-                          g.grade === "F" ? "bg-red-400" :
-                          g.grade.startsWith("A") ? "bg-green-500" :
-                          g.grade.startsWith("B") ? "bg-blue-400" :
-                          g.grade.startsWith("C") ? "bg-amber-400" : "bg-orange-400"
-                        }`}
-                        style={{ height: `${Math.max(g.pct, g.count > 0 ? 8 : 0)}%` }}
-                      />
-                      <Badge className={`text-xs px-1.5 py-0 ${GRADE_COLORS[g.grade]}`}>{g.grade}</Badge>
-                    </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-
             {/* Student results table */}
             <Card className="border-none shadow-sm overflow-hidden">
               <CardHeader className="bg-slate-50 border-b py-3 px-6">
@@ -244,14 +193,13 @@ export default function ExamReportPage() {
                     <TableHead>Student Name</TableHead>
                     <TableHead className="text-right">Marks</TableHead>
                     <TableHead className="text-right">Percentage</TableHead>
-                    <TableHead className="text-center">Grade</TableHead>
                     <TableHead className="text-center">Result</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {sortedResults.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={6} className="h-32 text-center text-muted-foreground">
+                      <TableCell colSpan={5} className="h-32 text-center text-muted-foreground">
                         No marks recorded for this exam yet.
                       </TableCell>
                     </TableRow>
@@ -268,11 +216,6 @@ export default function ExamReportPage() {
                         </TableCell>
                         <TableCell className="text-right text-sm text-muted-foreground">
                           {studentPct ? `${studentPct}%` : "—"}
-                        </TableCell>
-                        <TableCell className="text-center">
-                          {m.grade ? (
-                            <Badge className={`text-xs ${GRADE_COLORS[m.grade] ?? ""}`}>{m.grade}</Badge>
-                          ) : <span className="text-muted-foreground text-xs">—</span>}
                         </TableCell>
                         <TableCell className="text-center">
                           {m.status === "Absent" ? (

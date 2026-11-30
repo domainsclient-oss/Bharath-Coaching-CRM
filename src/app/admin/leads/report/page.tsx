@@ -7,6 +7,7 @@ import {
   UserX, BarChart3,
 } from "lucide-react";
 import { SharedHeader } from "@/components/layout/shared-header";
+import { sourceLabel } from "@/lib/leadSource";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -21,11 +22,21 @@ import { SOURCE_SLUGS } from "../sources/page";
 import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { toast } from "@/hooks/use-toast";
+import { Input } from "@/components/ui/input";
+import { anyDateKey } from "@/components/reports/period-filter";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 
 interface LeadDoc {
   id: string;
+  enquiryNo?: string;
+  name?: string;
+  phone?: string;
+  classInterested?: string;
+  board?: string;
   source?: string;
   status: LeadStatus;
+  /** Date of the enquiry as entered (YYYY-MM-DD); createdAt is when it was typed in. */
+  enquiryDate?: string;
   createdAt?: string;
   branchId: string;
 }
@@ -34,10 +45,11 @@ const SOURCE_ICONS: Record<string, string> = {
   "Walk-in": "🚶", "Phone Call": "📞", "WhatsApp Enquiry": "💬",
   "Social Media": "📱", "Student Referral": "👥", "School Reference": "🏫",
   "Banner / Sunpack": "🪧", "Pamphlet": "📄", "Google (SEO)": "🔍",
-  "Website": "🌐", "Old Students": "🎓",
+  "Website": "🌐", "Old Students": "🎓", "Meta Ads": "📣",
 };
 
 const STATUS_COLORS: Record<LeadStatus, string> = {
+  "Discontinued": "bg-red-600",
   "New": "bg-slate-400",
   "Contacted": "bg-blue-400",
   "Interested": "bg-amber-400",
@@ -63,19 +75,41 @@ function getDateStr(raw: unknown): string {
 
 export default function LeadDetailedReportPage() {
   const { currentBranch } = useBranch();
+  // Period: a whole year, one month, or one day (date picker).
+  const [periodMode, setPeriodMode] = useState<"year" | "month" | "day">("year");
   const [yearFilter, setYearFilter] = useState(String(new Date().getFullYear()));
+  const [monthFilter, setMonthFilter] = useState(() => String(new Date().getMonth() + 1).padStart(2, "0"));
+  const [dayFilter, setDayFilter] = useState(() => anyDateKey(new Date()));
+  /** The year the month-wise chart shows: the chosen year, or the year of the chosen day. */
+  const chartYear = periodMode === "day" ? dayFilter.slice(0, 4) : yearFilter;
 
   const { data: leads } = useFirestoreCollection<LeadDoc>("enquiries", currentBranch);
 
-  const yearLeads = useMemo(() =>
-    leads.filter(l => getDateStr(l.createdAt).startsWith(yearFilter)),
-    [leads, yearFilter]
-  );
+  /** A lead's date: the enquiry date entered, else the day it was added. */
+  const leadDate = (l: LeadDoc) => anyDateKey(l.enquiryDate) || anyDateKey(l.createdAt) || getDateStr(l.createdAt);
+
+  // Everything on the page (cards, sources, statuses, export) uses the chosen period;
+  // the month-wise chart shows the whole year around it.
+  const periodLeads = useMemo(() => leads.filter(l => {
+    const k = leadDate(l);
+    if (periodMode === "day") return k === dayFilter;
+    if (periodMode === "month") return k.startsWith(`${yearFilter}-${monthFilter}`);
+    return k.startsWith(yearFilter);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [leads, periodMode, yearFilter, monthFilter, dayFilter]);
+  const yearLeads = useMemo(() => leads.filter(l => leadDate(l).startsWith(chartYear)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [leads, chartYear]);
+
+  const periodLabel = periodMode === "day"
+    ? new Date(`${dayFilter}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })
+    : periodMode === "month" ? `${ALL_MONTHS[Number(monthFilter) - 1]} ${yearFilter}` : yearFilter;
+  const periodTag = periodMode === "day" ? dayFilter : periodMode === "month" ? `${yearFilter}-${monthFilter}` : yearFilter;
 
   // Summary KPIs
-  const total = yearLeads.length;
-  const admitted = yearLeads.filter(l => l.status === "Admitted").length;
-  const notInterested = yearLeads.filter(l => l.status === "Not Interested").length;
+  const total = periodLeads.length;
+  const admitted = periodLeads.filter(l => l.status === "Admitted").length;
+  const notInterested = periodLeads.filter(l => l.status === "Not Interested").length;
   const active = total - admitted - notInterested;
   const conversionRate = total ? Math.round((admitted / total) * 100) : 0;
 
@@ -83,7 +117,7 @@ export default function LeadDetailedReportPage() {
   const sourceStats = useMemo(() => {
     const allSources = Object.values(SOURCE_SLUGS) as LeadSource[];
     return allSources.map(source => {
-      const sl = yearLeads.filter(l => l.source === source);
+      const sl = periodLeads.filter(l => l.source === source);
       const adm = sl.filter(l => l.status === "Admitted").length;
       const ni = sl.filter(l => l.status === "Not Interested").length;
       const activeCount = sl.length - adm - ni;
@@ -96,7 +130,7 @@ export default function LeadDetailedReportPage() {
         conversionRate: sl.length ? Math.round((adm / sl.length) * 100) : 0,
       };
     }).sort((a, b) => b.total - a.total);
-  }, [yearLeads]);
+  }, [periodLeads]);
 
   const maxSourceTotal = Math.max(...sourceStats.map(s => s.total), 1);
 
@@ -104,53 +138,66 @@ export default function LeadDetailedReportPage() {
   const statusDist = useMemo(() => {
     return LEAD_STATUSES.map(status => ({
       status,
-      count: yearLeads.filter(l => l.status === status).length,
+      count: periodLeads.filter(l => l.status === status).length,
     }));
-  }, [yearLeads]);
+  }, [periodLeads]);
 
   // Month-wise trend
   const monthTrend = useMemo(() => {
     return ALL_MONTHS.map((month, idx) => {
-      const prefix = `${yearFilter}-${String(idx + 1).padStart(2, "0")}`;
-      const ml = yearLeads.filter(l => getDateStr(l.createdAt).startsWith(prefix));
+      const prefix = `${chartYear}-${String(idx + 1).padStart(2, "0")}`;
+      const ml = yearLeads.filter(l => leadDate(l).startsWith(prefix));
       return {
         month,
         total: ml.length,
         admitted: ml.filter(l => l.status === "Admitted").length,
       };
     });
-  }, [yearLeads, yearFilter]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [yearLeads, chartYear]);
 
   const maxMonthTotal = Math.max(...monthTrend.map(m => m.total), 1);
 
+  const saveCsv = (rows: (string | number)[][], name: string) => {
+    const csv = rows.map(r => r.map(c => `"${String(c ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n");
+    const url = URL.createObjectURL(new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url; a.download = name; a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  /** Every lead in the period, one row each. */
+  const handleExportLeads = () => {
+    const rows = [...periodLeads]
+      .sort((a, b) => leadDate(a).localeCompare(leadDate(b)))
+      .map((l, i) => [i + 1, leadDate(l), l.enquiryNo ?? "", l.name ?? "", l.phone ?? "",
+        l.classInterested ? `Class ${l.classInterested}` : "", l.board ?? "", l.source ?? "", l.status ?? ""]);
+    saveCsv([[`Leads — ${periodLabel}`], ["#", "Enquiry Date", "Enquiry No", "Name", "Phone", "Class", "Board", "Source", "Status"], ...rows],
+      `leads-list-${periodTag}.csv`);
+    toast({ title: "Exported", description: `${rows.length} lead${rows.length === 1 ? "" : "s"} — ${periodLabel}.` });
+  };
+
   const handleExport = () => {
-    const headers = ["Source", "Total", "New", "Contacted", "Interested", "Demo Scheduled", "Admitted", "Not Interested", "Conversion %"];
+    const headers = ["Source", "Total", "Discontinued", "New", "Contacted", "Interested", "Demo Scheduled", "Admitted", "Not Interested", "Conversion %"];
     const rows = sourceStats.map(s => {
       const statusWise = LEAD_STATUSES.reduce((acc, status) => {
-        acc[status] = yearLeads.filter(l => l.source === s.source && l.status === status).length;
+        acc[status] = periodLeads.filter(l => l.source === s.source && l.status === status).length;
         return acc;
       }, {} as Record<string, number>);
       return [
         s.source, s.total,
-        statusWise["New"], statusWise["Contacted"], statusWise["Interested"],
+        statusWise["Discontinued"], statusWise["New"], statusWise["Contacted"], statusWise["Interested"],
         statusWise["Demo Scheduled"], statusWise["Admitted"], statusWise["Not Interested"],
         `${s.conversionRate}%`,
       ];
     });
-    const csv = [headers, ...rows].map(r => r.join(",")).join("\n");
-    const blob = new Blob([csv], { type: "text/csv" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `leads-report-${yearFilter}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-    toast({ title: "Exported", description: `Lead report for ${yearFilter} exported as CSV.` });
+    saveCsv([[`Lead sources — ${periodLabel}`], headers, ...rows], `leads-report-${periodTag}.csv`);
+    toast({ title: "Exported", description: `Lead source report for ${periodLabel} exported as CSV.` });
   };
 
   const availableYears = useMemo(() => {
     const current = String(new Date().getFullYear());
-    const fromData = leads.map(l => getDateStr(l.createdAt).slice(0, 4)).filter(y => y.length === 4);
+    const fromData = leads.map(l => leadDate(l).slice(0, 4)).filter(y => /^\d{4}$/.test(y));
     const years = new Set([current, ...fromData]);
     return Array.from(years).sort((a, b) => Number(b) - Number(a));
   }, [leads]);
@@ -172,17 +219,47 @@ export default function LeadDetailedReportPage() {
         <div className="flex items-center justify-between flex-wrap gap-3">
           <h2 className="text-2xl font-bold text-[#1E2A4A]">Lead Sources — Detailed Report</h2>
           <div className="flex items-center gap-3">
-            <Select value={yearFilter} onValueChange={setYearFilter}>
-              <SelectTrigger className="w-28"><SelectValue /></SelectTrigger>
+            <Select value={periodMode} onValueChange={v => setPeriodMode(v as "year" | "month" | "day")}>
+              <SelectTrigger className="w-32" aria-label="Period"><SelectValue /></SelectTrigger>
               <SelectContent>
-                {availableYears.map(y => (
-                  <SelectItem key={y} value={y}>{y}</SelectItem>
-                ))}
+                <SelectItem value="year">Yearly</SelectItem>
+                <SelectItem value="month">Monthly</SelectItem>
+                <SelectItem value="day">Daily</SelectItem>
               </SelectContent>
             </Select>
-            <Button variant="outline" className="gap-2" onClick={handleExport} disabled={sourceStats.every(s => s.total === 0)}>
-              <Download className="h-4 w-4" /> Export
-            </Button>
+            {periodMode === "month" && (
+              <Select value={monthFilter} onValueChange={setMonthFilter}>
+                <SelectTrigger className="w-28" aria-label="Month"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {ALL_MONTHS.map((m, i) => <SelectItem key={m} value={String(i + 1).padStart(2, "0")}>{m}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            )}
+            {periodMode === "day" ? (
+              <Input type="date" className="w-40" aria-label="Date" value={dayFilter}
+                onChange={e => e.target.value && setDayFilter(e.target.value)} />
+            ) : (
+              <Select value={yearFilter} onValueChange={setYearFilter}>
+                <SelectTrigger className="w-28" aria-label="Year"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {availableYears.map(y => (
+                    <SelectItem key={y} value={y}>{y}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" className="gap-2" disabled={periodLeads.length === 0}>
+                  <Download className="h-4 w-4" /> Export
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-60">
+                <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">{periodLabel} · {periodLeads.length} lead{periodLeads.length === 1 ? "" : "s"}</DropdownMenuLabel>
+                <DropdownMenuItem className="cursor-pointer" onClick={handleExport}>Source summary (Excel / CSV)</DropdownMenuItem>
+                <DropdownMenuItem className="cursor-pointer" onClick={handleExportLeads}>Lead list (Excel / CSV)</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </div>
 
@@ -194,7 +271,7 @@ export default function LeadDetailedReportPage() {
                 <Users className="h-5 w-5 text-blue-600" />
               </div>
               <div>
-                <p className="text-xs text-muted-foreground">Total Enquiries</p>
+                <p className="text-xs text-muted-foreground">Total Leads</p>
                 <p className="text-2xl font-bold text-[#1E2A4A]">{total}</p>
               </div>
             </CardContent>
@@ -237,7 +314,7 @@ export default function LeadDetailedReportPage() {
           <Card className="border-none shadow-sm lg:col-span-2">
             <CardHeader className="border-b py-3 px-5">
               <CardTitle className="text-sm flex items-center gap-2">
-                <BarChart3 className="h-4 w-4 text-[#0D7C8F]" /> Enquiries by Source
+                <BarChart3 className="h-4 w-4 text-[#0D7C8F]" /> Leads by Source
               </CardTitle>
             </CardHeader>
             <CardContent className="p-5 space-y-3">
@@ -246,7 +323,7 @@ export default function LeadDetailedReportPage() {
                   <div className="flex items-center justify-between mb-1">
                     <span className="text-xs font-medium text-[#1E2A4A] flex items-center gap-1">
                       <span>{SOURCE_ICONS[s.source]}</span>
-                      <span className="truncate max-w-[130px]">{s.source}</span>
+                      <span className="truncate max-w-[130px]">{sourceLabel(s.source)}</span>
                     </span>
                     <span className="text-xs font-bold text-[#0D7C8F]">{s.total}</span>
                   </div>
@@ -266,7 +343,7 @@ export default function LeadDetailedReportPage() {
                 </div>
               ))}
               {sourceStats.every(s => s.total === 0) && (
-                <p className="text-center text-muted-foreground text-sm py-4">No data for {yearFilter}</p>
+                <p className="text-center text-muted-foreground text-sm py-4">No data for {periodLabel}</p>
               )}
             </CardContent>
           </Card>
@@ -275,7 +352,7 @@ export default function LeadDetailedReportPage() {
           <Card className="border-none shadow-sm lg:col-span-3">
             <CardHeader className="border-b py-3 px-5">
               <CardTitle className="text-sm flex items-center gap-2">
-                <TrendingUp className="h-4 w-4 text-[#0D7C8F]" /> Month-wise Trend — {yearFilter}
+                <TrendingUp className="h-4 w-4 text-[#0D7C8F]" /> Month-wise Trend — {chartYear}
               </CardTitle>
             </CardHeader>
             <CardContent className="p-5">
@@ -309,7 +386,7 @@ export default function LeadDetailedReportPage() {
               </div>
               <div className="flex items-center gap-4 mt-3 text-xs text-muted-foreground">
                 <div className="flex items-center gap-1.5">
-                  <div className="h-2.5 w-2.5 rounded-sm bg-[#0D7C8F]" /> Enquiries
+                  <div className="h-2.5 w-2.5 rounded-sm bg-[#0D7C8F]" /> Leads
                 </div>
                 <div className="flex items-center gap-1.5">
                   <div className="h-2.5 w-2.5 rounded-sm bg-green-400" /> Admitted
@@ -343,7 +420,7 @@ export default function LeadDetailedReportPage() {
               {sourceStats.map(s => {
                 const slug = Object.entries(SOURCE_SLUGS).find(([, v]) => v === s.source)?.[0];
                 const statusWise = LEAD_STATUSES.reduce((acc, status) => {
-                  acc[status] = yearLeads.filter(l => l.source === s.source && l.status === status).length;
+                  acc[status] = periodLeads.filter(l => l.source === s.source && l.status === status).length;
                   return acc;
                 }, {} as Record<string, number>);
 
@@ -353,7 +430,7 @@ export default function LeadDetailedReportPage() {
                       <div className="flex items-center gap-2">
                         <span className="text-lg">{SOURCE_ICONS[s.source]}</span>
                         <div>
-                          <p className="font-semibold text-sm text-[#1E2A4A]">{s.source}</p>
+                          <p className="font-semibold text-sm text-[#1E2A4A]">{sourceLabel(s.source)}</p>
                           <Badge className={`text-xs mt-0.5 ${SOURCE_COLORS[s.source as LeadSource]}`}>
                             {s.total} total
                           </Badge>

@@ -1,6 +1,7 @@
 "use client";
 
 import { CLASSES } from "@/config/academics";
+import { studentStatus } from "@/lib/studentStatus";
 import { useState, useMemo } from "react";
 import Link from "next/link";
 import {
@@ -34,6 +35,9 @@ import {
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { useBranch } from "@/context/BranchContext";
 import { Skeleton } from "@/components/ui/skeleton";
+import { RotateCcw, UserPlus } from "lucide-react";
+import { toast } from "@/hooks/use-toast";
+import { ensureLeadForStudent } from "@/lib/studentLifecycle";
 
 interface Student {
   id: string;
@@ -52,6 +56,8 @@ interface Student {
   balance?: number;
   discontinuedReason?: string;
   discontinuedDate?: string;
+  /** The enquiry this student was moved to in Leads. */
+  leadId?: string;
   branchId: string;
 }
 
@@ -60,11 +66,10 @@ export default function DiscontinuedStudentsPage() {
   const [searchTerm, setSearchTerm] = useState("");
   const [classFilter, setClassFilter] = useState("All");
 
-  const { data: allStudents, loading } = useFirestoreCollection<Student>(
-    "students",
-    currentBranch,
-    { conditions: [{ field: "status", operator: "==", value: "Discontinued" }] }
-  );
+  // Every student, then the discontinued ones — read through studentStatus so a
+  // status saved as "discontinued" (e.g. from Excel import) is not missed.
+  const { data: everyStudent, loading } = useFirestoreCollection<Student>("students", currentBranch);
+  const allStudents = useMemo(() => everyStudent.filter(s => studentStatus(s.status) === "Discontinued"), [everyStudent]);
 
   const filtered = useMemo(() => {
     return allStudents.filter((s) => {
@@ -77,6 +82,20 @@ export default function DiscontinuedStudentsPage() {
   }, [allStudents, searchTerm, classFilter]);
 
   const totalOutstanding = filtered.reduce((acc, s) => acc + (s.balance ?? 0), 0);
+
+  // Students discontinued before the lifecycle existed have no enquiry yet.
+  const [moving, setMoving] = useState<string | null>(null);
+  const moveToLeads = async (s: Student) => {
+    setMoving(s.id);
+    try {
+      await ensureLeadForStudent(s);
+      toast({ title: "Moved to Leads", description: `${s.name} is now an "Old Students" lead.` });
+    } catch (err: any) {
+      toast({ title: "Could not move to Leads", description: err?.message, variant: "destructive" });
+    } finally {
+      setMoving(null);
+    }
+  };
 
   const handleRemind = (s: Student) => {
     const phone = (s.whatsapp ?? s.phone ?? "").replace(/\D/g, "");
@@ -130,8 +149,9 @@ export default function DiscontinuedStudentsPage() {
                 <IndianRupee className="h-6 w-6 text-red-600" />
               </div>
               <div>
-                <p className="text-xs font-bold text-muted-foreground uppercase">Total Outstanding Balance</p>
+                <p className="text-xs font-bold text-muted-foreground uppercase">Fees Due from Discontinued Students</p>
                 <h3 className="text-2xl font-bold text-red-600">₹{totalOutstanding.toLocaleString("en-IN")}</h3>
+                <p className="text-[11px] text-muted-foreground">Unpaid fees still to collect</p>
               </div>
             </CardContent>
           </Card>
@@ -203,7 +223,7 @@ export default function DiscontinuedStudentsPage() {
                       <TableRow key={s.id} className="hover:bg-slate-50/50 transition-colors">
                         <TableCell>
                           <div>
-                            <p className="text-sm font-bold text-[#1E2A4A]">{s.name}</p>
+                            <Link href={`/admin/students/${s.id}`} className="text-sm font-bold text-[#1E2A4A] hover:text-[#0D7C8F] hover:underline">{s.name}</Link>
                             <p className="text-[10px] text-muted-foreground">{s.parentName ?? "—"}</p>
                           </div>
                         </TableCell>
@@ -228,7 +248,18 @@ export default function DiscontinuedStudentsPage() {
                         <TableCell className="hidden md:table-cell text-xs text-muted-foreground whitespace-nowrap">
                           {s.discontinuedDate ?? "—"}
                         </TableCell>
-                        <TableCell className="text-right">
+                        <TableCell className="text-right whitespace-nowrap">
+                          {s.leadId ? (
+                            <Link href={`/admin/leads/${s.leadId}`} className="text-[11px] font-semibold text-[#0D7C8F] hover:underline mr-1">In Leads</Link>
+                          ) : (
+                            <Button variant="outline" size="sm" className="h-7 px-2 text-[11px] gap-1 mr-1"
+                              disabled={moving === s.id} onClick={() => moveToLeads(s)} title="Add this student to Leads as an Old Students lead">
+                              <UserPlus className="h-3 w-3" /> Move to Leads
+                            </Button>
+                          )}
+                          <Button variant="ghost" size="icon" className="h-8 w-8 text-[#0D7C8F] hover:bg-[#0D7C8F]/10" asChild title="Reactivate">
+                            <Link href={`/admin/students/${s.id}?reactivate=1`}><RotateCcw className="h-4 w-4" /></Link>
+                          </Button>
                           <Button
                             variant="ghost"
                             size="icon"

@@ -18,6 +18,7 @@ import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { deleteDocument } from "@/services/firestoreService";
 import { toast } from "@/hooks/use-toast";
 import { Skeleton } from "@/components/ui/skeleton";
+import { teacherSetupGaps, GAP_TEXT, type SetupSlot } from "@/lib/teacherSetup";
 
 interface Staff {
   id: string;
@@ -34,10 +35,8 @@ interface Staff {
 }
 
 const roleColors: Record<string, string> = {
-  Principal: "bg-purple-500",
   Admin:     "bg-blue-500",
   Teacher:   "bg-teal-500",
-  Support:   "bg-orange-500",
 };
 
 const getInitials = (name: string) =>
@@ -47,6 +46,18 @@ const StaffDirectoryPage = () => {
   const router = useRouter();
   const { currentBranch } = useBranch();
   const { data: staff, loading } = useFirestoreCollection<Staff>("staff", currentBranch);
+  const { data: timetable } = useFirestoreCollection<SetupSlot & { id: string }>("timetable", currentBranch);
+  // Teachers missing subjects or timetable periods can't mark subject attendance.
+  const setupGaps = (s: Staff) => (s.role === "Teacher" && s.status !== "Inactive" ? teacherSetupGaps(s, timetable) : []);
+  const SetupBadge = ({ s }: { s: Staff }) => {
+    const gaps = setupGaps(s);
+    return gaps.length ? (
+      <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-700 text-[10px] whitespace-nowrap"
+        title={gaps.map(g => `${GAP_TEXT[g].title} — ${GAP_TEXT[g].fix}`).join("\n")}>
+        Setup incomplete
+      </Badge>
+    ) : null;
+  };
 
   const [viewMode, setViewMode] = useState<"card" | "table">("card");
   const [filters, setFilters] = useState({ role: "all", status: "all", search: "" });
@@ -57,8 +68,7 @@ const StaffDirectoryPage = () => {
       (filters.role   !== "all" ? s.role   === filters.role   : true) &&
       (filters.status !== "all" ? s.status === filters.status : true) &&
       (filters.search
-        ? s.name.toLowerCase().includes(filters.search.toLowerCase()) ||
-          (s.staffId ?? "").toLowerCase().includes(filters.search.toLowerCase())
+        ? s.name.toLowerCase().includes(filters.search.toLowerCase())
         : true)
     ), [staff, filters]);
 
@@ -92,7 +102,7 @@ const StaffDirectoryPage = () => {
           <CardContent className="pt-6 flex flex-col md:flex-row justify-between items-center gap-4">
             <Input
               autoCapitalize="off"
-              placeholder="Search by name or staff ID..."
+              placeholder="Search by name..."
               value={filters.search}
               onChange={(e) => setFilters((f) => ({ ...f, search: e.target.value }))}
               className="max-w-sm"
@@ -102,10 +112,8 @@ const StaffDirectoryPage = () => {
                 <SelectTrigger className="w-[160px]"><SelectValue placeholder="Filter by Role" /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">All Roles</SelectItem>
-                  <SelectItem value="Principal">Principal</SelectItem>
                   <SelectItem value="Admin">Admin</SelectItem>
                   <SelectItem value="Teacher">Teacher</SelectItem>
-                  <SelectItem value="Support">Support</SelectItem>
                 </SelectContent>
               </Select>
               <Select value={filters.status} onValueChange={(v) => setFilters((f) => ({ ...f, status: v }))}>
@@ -138,7 +146,11 @@ const StaffDirectoryPage = () => {
         {!loading && viewMode === "card" ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6">
             {filteredStaff.map((s) => (
-              <Card key={s.id} className="overflow-hidden text-center group">
+              <Card key={s.id} className="overflow-hidden text-center group cursor-pointer"
+                role="link" tabIndex={0} title={`Open ${s.name}'s profile`}
+                // The whole card opens the profile; buttons/links inside handle their own clicks.
+                onClick={() => router.push(`/admin/hr/staff/${s.id}`)}
+                onKeyDown={e => { if (e.key === "Enter") router.push(`/admin/hr/staff/${s.id}`); }}>
                 <div className={`h-20 ${roleColors[s.role] || "bg-gray-500"} relative`}>
                   <Badge className="absolute top-2 right-2" variant={s.status === "Active" ? "default" : "destructive"}>
                     {s.status}
@@ -153,7 +165,8 @@ const StaffDirectoryPage = () => {
                   </Avatar>
                   <div className="mt-12">
                     <CardTitle className="text-base">{s.name}</CardTitle>
-                    <CardDescription>{s.staffId ?? s.id} | {s.role}</CardDescription>
+                    <CardDescription>{s.role}</CardDescription>
+                    <div className="mt-1 flex justify-center"><SetupBadge s={s} /></div>
                   </div>
                   <div className="mt-4 flex flex-wrap justify-center gap-1">
                     {(s.subjects ?? []).slice(0, 2).map((sub) => (
@@ -163,12 +176,13 @@ const StaffDirectoryPage = () => {
                       <Badge variant="outline">+{(s.subjects ?? []).length - 2} more</Badge>
                     )}
                   </div>
-                  <div className="mt-4 flex justify-center items-center space-x-4 text-muted-foreground">
-                    {s.phone && <a href={`tel:${s.phone}`}><Phone className="h-5 w-5 hover:text-primary" /></a>}
-                    {s.email && <a href={`mailto:${s.email}`}><Mail className="h-5 w-5 hover:text-primary" /></a>}
+                  {/* Above the hover layer (z-10), so the icons stay visible and clickable */}
+                  <div className="mt-4 flex justify-center items-center space-x-4 text-muted-foreground relative z-10">
+                    {s.phone && <a href={`tel:${s.phone}`} title={s.phone} onClick={e => e.stopPropagation()}><Phone className="h-5 w-5 hover:text-primary" /></a>}
+                    {s.email && <a href={`mailto:${s.email}`} title={s.email} onClick={e => e.stopPropagation()}><Mail className="h-5 w-5 hover:text-primary" /></a>}
                   </div>
                   <div className="absolute inset-0 bg-background/80 backdrop-blur-sm flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-300">
-                    <div className="space-x-2">
+                    <div className="space-x-2" onClick={e => e.stopPropagation()}>
                       <Link href={`/admin/hr/staff/${s.id}`}>
                         <Button variant="outline" size="icon"><Eye /></Button>
                       </Link>
@@ -190,7 +204,6 @@ const StaffDirectoryPage = () => {
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Staff ID</TableHead>
                     <TableHead>Name</TableHead>
                     <TableHead>Role</TableHead>
                     <TableHead>Subjects</TableHead>
@@ -203,7 +216,6 @@ const StaffDirectoryPage = () => {
                 <TableBody>
                   {filteredStaff.map((s) => (
                     <TableRow key={s.id}>
-                      <TableCell className="font-mono text-xs">{s.staffId ?? s.id}</TableCell>
                       <TableCell className="font-medium">
                         <div className="flex items-center gap-2">
                           <Avatar className="w-8 h-8">
@@ -211,6 +223,7 @@ const StaffDirectoryPage = () => {
                             <AvatarFallback className="text-xs">{getInitials(s.name)}</AvatarFallback>
                           </Avatar>
                           {s.name}
+                          <SetupBadge s={s} />
                         </div>
                       </TableCell>
                       <TableCell>

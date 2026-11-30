@@ -63,6 +63,16 @@ export default function BookListPage() {
   const { currentBranch } = useBranch();
 
   const { data: books, loading } = useFirestoreCollection<Book>("books", currentBranch);
+  // Issue records — "Issued Out" counts the copies actually out (not yet returned).
+  const { data: bookIssues } = useFirestoreCollection<{ id: string; bookId: string; status: string }>("bookIssues", currentBranch);
+  const outByBook = useMemo(() => {
+    const m = new Map<string, number>();
+    bookIssues.forEach(i => { if (i.status !== "Returned" && i.bookId) m.set(i.bookId, (m.get(i.bookId) ?? 0) + 1); });
+    return m;
+  }, [bookIssues]);
+  /** Copies on the shelf: never more than total minus copies out (a copy marked lost/damaged in Edit stays lower). */
+  const availableOf = (b: Book) =>
+    Math.max(0, Math.min(b.availableCopies ?? 0, (b.totalCopies ?? 0) - (outByBook.get(b.id) ?? 0)));
 
   const [search,     setSearch]     = useState("");
   const [catFilter,  setCatFilter]  = useState("all");
@@ -76,9 +86,10 @@ export default function BookListPage() {
   const kpi = useMemo(() => ({
     total:       books.length,
     totalCopies: books.reduce((s, b) => s + (b.totalCopies     ?? 0), 0),
-    available:   books.reduce((s, b) => s + (b.availableCopies ?? 0), 0),
-    issued:      books.reduce((s, b) => s + ((b.totalCopies ?? 0) - (b.availableCopies ?? 0)), 0),
-  }), [books]);
+    available:   books.reduce((s, b) => s + availableOf(b), 0),
+    issued:      books.reduce((s, b) => s + (outByBook.get(b.id) ?? 0), 0),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [books, outByBook]);
 
   const filtered = useMemo(() =>
     books.filter(b =>
@@ -258,9 +269,9 @@ export default function BookListPage() {
                   <TableCell className="text-center font-semibold">{book.totalCopies ?? 0}</TableCell>
                   <TableCell className="text-center">
                     <span className={`font-bold text-sm ${
-                      (book.availableCopies ?? 0) === 0 ? "text-red-500" :
-                      (book.availableCopies ?? 0) <= 2  ? "text-amber-600" : "text-green-600"}`}>
-                      {book.availableCopies ?? 0}
+                      availableOf(book) === 0 ? "text-red-500" :
+                      availableOf(book) <= 2  ? "text-amber-600" : "text-green-600"}`}>
+                      {availableOf(book)}
                     </span>
                   </TableCell>
                   <TableCell className="text-center">

@@ -35,7 +35,7 @@ export const formatAppNo = (n: number) => `${APP_NO_PREFIX}${n}`;
 export async function addStudentsWithAppNos(
   students: DocumentData[]
 ): Promise<{ id: string; appNo: string }[]> {
-  const created: { id: string; appNo: string }[] = [];
+  const created: { id: string; appNo: string; name: string }[] = [];
 
   for (let i = 0; i < students.length; i += PER_TRANSACTION) {
     const chunk = students.slice(i, i + PER_TRANSACTION);
@@ -43,7 +43,7 @@ export async function addStudentsWithAppNos(
     const result = await runTransaction(db, async tx => {
       const counter = await tx.get(counterRef());
       let next = Number(counter.data()?.next) || FIRST_APP_NO;
-      const out: { id: string; appNo: string }[] = [];
+      const out: { id: string; appNo: string; name: string }[] = [];
 
       chunk.forEach(data => {
         const appNo = data.appNo ? String(data.appNo) : formatAppNo(next++);
@@ -54,7 +54,7 @@ export async function addStudentsWithAppNos(
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        out.push({ id: ref.id, appNo });
+        out.push({ id: ref.id, appNo, name: String(data.name ?? "").trim() });
       });
 
       tx.set(counterRef(), { next, updatedAt: serverTimestamp() }, { merge: true });
@@ -69,7 +69,7 @@ export async function addStudentsWithAppNos(
       "Create",
       "students",
       created.length === 1
-        ? `Created student ${created[0].appNo} (id: ${created[0].id})`
+        ? `Created student: ${created[0].name ? `"${created[0].name}" — ` : ""}App No ${created[0].appNo} (id: ${created[0].id})`
         : `Created ${created.length} students (${created[0].appNo} … ${created[created.length - 1].appNo})`
     );
   }

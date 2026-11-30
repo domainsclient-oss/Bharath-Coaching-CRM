@@ -21,7 +21,7 @@ import {
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
-import { ITEM_CATEGORIES, CATEGORY_COLORS } from "@/data/inventoryData";
+import { categoryColor, useInventoryCategories } from "@/hooks/useInventoryCategories";
 import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { addDocument, updateDocument } from "@/services/firestoreService";
@@ -61,13 +61,15 @@ const EMPTY_STOCK_FORM = {
 };
 
 const EMPTY_ITEM_FORM = {
-  name: "", category: "Stationery", unit: "Nos", minStockLevel: 5,
+  name: "", category: "", unit: "Nos", minStockLevel: 5,
 };
 
 export default function AddItemStockPage() {
   const { currentBranch } = useBranch();
 
   const { data: items,        loading: itemsLoading   } = useFirestoreCollection<InventoryItem>("inventoryItems", currentBranch);
+  // Real categories from Inventory → Item Category (plus any an item already uses).
+  const { categories: itemCategories } = useInventoryCategories(currentBranch, items);
   const { data: stockEntries, loading: entriesLoading } = useFirestoreCollection<StockEntry>("stockEntries", currentBranch);
 
   const loading = itemsLoading || entriesLoading;
@@ -139,6 +141,10 @@ export default function AddItemStockPage() {
   const handleAddItem = async () => {
     if (!itemForm.name.trim()) {
       toast({ title: "Item name required", variant: "destructive" });
+      return;
+    }
+    if (!itemForm.category.trim()) {
+      toast({ title: "Choose a category", description: "Add categories in Inventory → Item Category.", variant: "destructive" });
       return;
     }
     setSavingItem(true);
@@ -266,10 +272,12 @@ export default function AddItemStockPage() {
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <Label>Category *</Label>
-                      <Select value={itemForm.category} onValueChange={v => setItemForm(f => ({ ...f, category: v }))}>
-                        <SelectTrigger><SelectValue /></SelectTrigger>
+                      <Select value={itemForm.category || undefined} onValueChange={v => setItemForm(f => ({ ...f, category: v }))}>
+                        <SelectTrigger><SelectValue placeholder={itemCategories.length ? "Select category" : "No categories yet"} /></SelectTrigger>
                         <SelectContent>
-                          {ITEM_CATEGORIES.map(c => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                          {itemCategories.length === 0
+                            ? <div className="px-2 py-1.5 text-xs text-muted-foreground">No categories yet — add them in Inventory → Item Category.</div>
+                            : itemCategories.map(c => <SelectItem key={c} value={c}>{c}</SelectItem>)}
                         </SelectContent>
                       </Select>
                     </div>
@@ -327,7 +335,7 @@ export default function AddItemStockPage() {
               <SelectTrigger className="w-full md:w-52"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="All">All Categories</SelectItem>
-                {ITEM_CATEGORIES.map(c => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                {itemCategories.map(c => <SelectItem key={c} value={c}>{c}</SelectItem>)}
               </SelectContent>
             </Select>
           </CardContent>
@@ -383,7 +391,7 @@ export default function AddItemStockPage() {
                       <p className="text-xs text-muted-foreground">{item.unit}</p>
                     </TableCell>
                     <TableCell>
-                      <Badge className={`text-xs ${CATEGORY_COLORS[item.category as keyof typeof CATEGORY_COLORS] ?? "bg-slate-100 text-slate-700"}`}>
+                      <Badge className={`text-xs ${categoryColor(item.category)}`}>
                         {item.category}
                       </Badge>
                     </TableCell>

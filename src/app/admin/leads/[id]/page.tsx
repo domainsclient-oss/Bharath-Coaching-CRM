@@ -15,22 +15,24 @@ import {
   Mail,
   Calendar,
   Plus,
-  Send,
   MoreVertical,
   AlertCircle,
 } from "lucide-react";
 import { SharedHeader } from "@/components/layout/shared-header";
+import { sourceLabel } from "@/lib/leadSource";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
+import { CallHistory } from "@/components/calls/call-history";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { useAuth } from "@/lib/auth-context";
-import { toast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
-import { getDocument, updateDocument } from "@/services/firestoreService";
+import { isDiscontinuedLead } from "@/lib/discontinuedLeads";
+import { FollowUpNotes, type FollowUpNote } from "@/components/leads/follow-up-notes";
+import { followUpStatusOf, FOLLOW_UP_STATUS_TONE } from "@/lib/leadStatus";
+import { localDateKey } from "@/lib/followUps";
+import { getDocument } from "@/services/firestoreService";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SOURCE_COLORS } from "@/data/leadsData";
 
@@ -52,6 +54,20 @@ interface Lead {
   notes?: string;
   status?: string;
   followUpDate?: string;
+  followUpTime?: string;
+  school?: string;
+  enquiryDate?: string;
+  followUpStatus?: string;
+  referredBy?: string;
+  followUpNotes?: FollowUpNote[];
+  /** Set when this enquiry came from a discontinued student. */
+  studentId?: string;
+  discontinued?: boolean;
+  discontinuedDate?: string;
+  discontinuedReason?: string;
+  academicYear?: string;
+  appNo?: string;
+  admissionDate?: string;
   branchId: string;
 }
 
@@ -62,8 +78,6 @@ export default function LeadDetailPage() {
 
   const [lead, setLead] = useState<Lead | null>(null);
   const [loading, setLoading] = useState(true);
-  const [newNote, setNewNote] = useState("");
-  const [savingNote, setSavingNote] = useState(false);
 
   useEffect(() => {
     if (!id) return;
@@ -73,35 +87,13 @@ export default function LeadDetailPage() {
       .finally(() => setLoading(false));
   }, [id]);
 
-  const handleAddNote = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newNote.trim() || !id) return;
-    setSavingNote(true);
-    try {
-      // Append note to the existing notes field (simple approach)
-      const timestamp = new Date().toLocaleString("en-IN");
-      const noteEntry = `[${timestamp}] ${newNote.trim()}`;
-      const updatedNotes = lead?.notes
-        ? `${lead.notes}\n${noteEntry}`
-        : noteEntry;
-      await updateDocument("enquiries", id, { notes: updatedNotes });
-      setLead((prev) => prev ? { ...prev, notes: updatedNotes } : prev);
-      toast({ title: "Note Added", description: "Internal note has been saved." });
-      setNewNote("");
-    } catch {
-      toast({ variant: "destructive", title: "Error", description: "Could not save note." });
-    } finally {
-      setSavingNote(false);
-    }
-  };
-
   const getInitials = (name: string) =>
     name.split(" ").map((n) => n[0]).join("").toUpperCase().slice(0, 2);
 
   if (loading) {
     return (
       <div className="flex flex-col min-h-screen bg-[#F5F7FA]">
-        <SharedHeader title="Enquiry Detail" />
+        <SharedHeader title="Lead Detail" />
         <main className="p-4 md:p-6 lg:p-8 space-y-4">
           <Skeleton className="h-8 w-48" />
           <Skeleton className="h-48 w-full" />
@@ -114,23 +106,24 @@ export default function LeadDetailPage() {
   if (!lead) {
     return (
       <div className="flex flex-col min-h-screen bg-[#F5F7FA]">
-        <SharedHeader title="Enquiry Detail" />
+        <SharedHeader title="Lead Detail" />
         <main className="p-8 text-center space-y-4">
           <AlertCircle className="h-12 w-12 text-red-400 mx-auto" />
-          <h2 className="text-xl font-bold text-red-600">Enquiry not found</h2>
+          <h2 className="text-xl font-bold text-red-600">Lead not found</h2>
           <Button onClick={() => router.push("/admin/leads")}>Back to Pipeline</Button>
         </main>
       </div>
     );
   }
 
+  const disc = isDiscontinuedLead(lead);
   const sourceColor =
     SOURCE_COLORS[lead.source as keyof typeof SOURCE_COLORS] ??
     "bg-slate-100 text-slate-700";
 
   return (
     <div className="flex flex-col min-h-screen bg-[#F5F7FA]">
-      <SharedHeader title="Enquiry Detail" />
+      <SharedHeader title="Lead Detail" />
 
       <main className="p-4 md:p-6 lg:p-8 space-y-6 animate-in fade-in duration-500">
         {/* Breadcrumbs & Actions */}
@@ -148,17 +141,26 @@ export default function LeadDetailPage() {
                 <Pencil className="h-4 w-4 mr-2" /> Edit
               </Link>
             </Button>
+            {lead.studentId ? (
+              // A returning student: reuse their existing record (history kept) instead of a new admission.
+              <Button className="bg-green-600 hover:bg-green-700 gap-2" asChild>
+                <Link href={`/admin/students/${lead.studentId}?reactivate=1`}>
+                  <UserCheck className="h-4 w-4" /> Reactivate Student
+                </Link>
+              </Button>
+            ) : (
             <Button className="bg-green-600 hover:bg-green-700 gap-2" asChild>
               <Link href={`/admin/students/add?fromEnquiry=${lead.id}&name=${encodeURIComponent(lead.name)}&phone=${lead.phone ?? ""}&parent=${encodeURIComponent(lead.parentName ?? "")}&class=${lead.classInterested ?? ""}`}>
                 <UserCheck className="h-4 w-4" /> Convert to Student
               </Link>
             </Button>
+            )}
           </div>
         </div>
 
         {/* Lead Header Card */}
         <Card className="border-none shadow-sm overflow-hidden">
-          <div className="bg-[#1E2A4A] p-6 text-white">
+          <div className={cn("p-6 text-white", disc ? "bg-red-700" : "bg-[#1E2A4A]")}>
             <div className="flex flex-col md:flex-row md:items-center gap-6">
               <Avatar className="h-20 w-24 border-4 border-white/10 text-[#1E2A4A] bg-white rounded-xl">
                 <AvatarFallback className="text-2xl font-bold">{getInitials(lead.name)}</AvatarFallback>
@@ -166,6 +168,9 @@ export default function LeadDetailPage() {
               <div className="flex-1 space-y-3">
                 <div className="flex flex-wrap items-center gap-3">
                   <h1 className="text-2xl font-bold">{lead.name}</h1>
+                  {disc && (
+                    <Badge className="bg-white text-red-700 hover:bg-white font-bold px-3">Discontinued</Badge>
+                  )}
                   {lead.enquiryNo && (
                     <Badge variant="outline" className="bg-white/10 text-white border-white/20 px-3 font-bold">
                       {lead.enquiryNo}
@@ -187,11 +192,24 @@ export default function LeadDetailPage() {
                     </div>
                   )}
                 </div>
+                {/* What the student had when they left — the record itself stays in Students */}
+                {disc && (
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-white/90 bg-black/15 rounded-md px-3 py-2">
+                    {lead.appNo && <span><span className="font-bold">App No:</span> {lead.appNo}</span>}
+                    {lead.academicYear && <span><span className="font-bold">Academic Year:</span> {lead.academicYear}</span>}
+                    {lead.admissionDate && <span><span className="font-bold">Admitted:</span> {lead.admissionDate}</span>}
+                    {lead.discontinuedDate && <span><span className="font-bold">Left:</span> {lead.discontinuedDate}</span>}
+                    {lead.discontinuedReason && <span><span className="font-bold">Reason:</span> {lead.discontinuedReason}</span>}
+                    {lead.studentId && (
+                      <Link href={`/admin/students/${lead.studentId}`} className="underline font-bold">View student record</Link>
+                    )}
+                  </div>
+                )}
               </div>
               <div className="flex flex-col items-end gap-2">
                 {lead.source && (
                   <Badge className={cn("px-4 py-1 font-bold", sourceColor)}>
-                    {lead.source}
+                    {sourceLabel(lead.source)}
                   </Badge>
                 )}
                 <Badge variant="secondary" className="bg-white/10 text-white border-none uppercase tracking-widest text-[10px]">
@@ -204,7 +222,7 @@ export default function LeadDetailPage() {
           <Tabs defaultValue="details" className="w-full">
             <div className="bg-white border-b px-6">
               <TabsList className="h-14 bg-transparent p-0 gap-8">
-                {["details", "notes"].map((tab) => (
+                {["details", "notes", "calls"].map((tab) => (
                   <TabsTrigger
                     key={tab}
                     value={tab}
@@ -229,11 +247,12 @@ export default function LeadDetailPage() {
                     <CardContent className="pt-4 grid grid-cols-2 gap-y-4 gap-x-8">
                       {[
                         { label: "Full Name",    value: lead.name },
-                        { label: "Age",          value: lead.age ? `${lead.age} Years` : "—" },
                         { label: "Parent Name",  value: lead.parentName ?? "—" },
                         { label: "Email",        value: lead.email ?? "—" },
                         { label: "Phone",        value: lead.phone ?? "—" },
                         { label: "WhatsApp",     value: lead.whatsapp ?? "—" },
+                        { label: "School",       value: lead.school || "—" },
+                        ...(lead.age ? [{ label: "Age", value: `${lead.age} Years` }] : []),
                       ].map(({ label, value }) => (
                         <div key={label} className="space-y-1">
                           <p className="text-[10px] uppercase font-bold text-muted-foreground">{label}</p>
@@ -268,9 +287,25 @@ export default function LeadDetailPage() {
                           <p className="text-sm font-medium text-[#0D7C8F]">{lead.assignedTo ?? "—"}</p>
                         </div>
                         <div className="space-y-1">
-                          <p className="text-[10px] uppercase font-bold text-muted-foreground">Follow-up Date</p>
-                          <p className="text-sm font-medium">{lead.followUpDate ?? "—"}</p>
+                          <p className="text-[10px] uppercase font-bold text-muted-foreground">Next Follow-up Date</p>
+                          <p className="text-sm font-medium">{lead.followUpDate ? `${lead.followUpDate}${lead.followUpTime ? ` · ${lead.followUpTime}` : ""}` : "—"}</p>
                         </div>
+                        <div className="space-y-1">
+                          <p className="text-[10px] uppercase font-bold text-muted-foreground">Follow-up Status</p>
+                          {(() => { const fs = followUpStatusOf(lead, localDateKey()); return (
+                            <Badge variant="outline" className={`text-xs ${FOLLOW_UP_STATUS_TONE[fs]}`}>{fs}</Badge>
+                          ); })()}
+                        </div>
+                        <div className="space-y-1">
+                          <p className="text-[10px] uppercase font-bold text-muted-foreground">Lead Date</p>
+                          <p className="text-sm font-medium">{lead.enquiryDate || "—"}</p>
+                        </div>
+                        {lead.referredBy && (
+                          <div className="space-y-1">
+                            <p className="text-[10px] uppercase font-bold text-muted-foreground">Referred By</p>
+                            <p className="text-sm font-medium">{lead.referredBy}</p>
+                          </div>
+                        )}
                       </div>
                       {(lead.subjects ?? []).length > 0 && (
                         <div className="space-y-2">
@@ -304,47 +339,27 @@ export default function LeadDetailPage() {
 
               {/* NOTES TAB */}
               <TabsContent value="notes" className="mt-0 space-y-6 outline-none">
-                <Card className="border-none shadow-sm">
-                  <CardContent className="p-6">
-                    <form onSubmit={handleAddNote} className="space-y-4">
-                      <Label className="text-xs font-bold uppercase text-muted-foreground">
-                        Add Internal Note
-                      </Label>
-                      <Textarea
-                        placeholder="Type your observations here..."
-                        className="h-24 resize-none"
-                        value={newNote}
-                        onChange={(e) => setNewNote(e.target.value)}
-                      />
-                      <div className="flex justify-end">
-                        <Button
-                          type="submit"
-                          className="bg-[#0D7C8F] gap-2"
-                          disabled={savingNote || !newNote.trim()}
-                        >
-                          <Send className="h-4 w-4" />
-                          {savingNote ? "Saving..." : "Save Note"}
-                        </Button>
-                      </div>
-                    </form>
-                  </CardContent>
-                </Card>
+                <FollowUpNotes
+                  leadId={lead.id}
+                  lead={{ id: lead.id, name: lead.name, enquiryNo: lead.enquiryNo, phone: lead.phone, status: lead.status,
+                    followUpDate: lead.followUpDate, followUpTime: lead.followUpTime, branchId: lead.branchId }}
+                  leadStatus={lead.status}
+                  notes={lead.followUpNotes ?? []}
+                  legacyNotes={lead.notes}
+                  onChange={(notes, status, followUp) => setLead(prev => prev ? {
+                    ...prev, followUpNotes: notes, ...(status ? { status } : {}),
+                    ...(followUp ? { followUpDate: followUp.date, followUpTime: followUp.time } : {}),
+                  } : prev)}
+                />
+              </TabsContent>
 
-                {lead.notes ? (
-                  <Card className="border-none shadow-sm">
-                    <CardContent className="p-4">
-                      <p className="text-xs font-bold text-muted-foreground uppercase mb-3">Note History</p>
-                      <p className="text-sm text-slate-600 whitespace-pre-line leading-relaxed">
-                        {lead.notes}
-                      </p>
-                    </CardContent>
-                  </Card>
-                ) : (
-                  <div className="text-center py-12 bg-white/50 rounded-xl border-2 border-dashed border-slate-200">
-                    <MessageSquare className="h-8 w-8 mx-auto text-slate-300 mb-2" />
-                    <p className="text-sm text-slate-400">No internal notes yet.</p>
-                  </div>
-                )}
+              {/* CALLS TAB — click-to-call + incoming / outgoing history */}
+              <TabsContent value="calls" className="mt-0 outline-none">
+                <CallHistory
+                  target={{ enquiryId: lead.id, name: lead.name }}
+                  phones={[lead.phone, lead.whatsapp]}
+                  branchId={lead.branchId}
+                />
               </TabsContent>
             </div>
           </Tabs>

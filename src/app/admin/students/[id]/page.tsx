@@ -1,10 +1,12 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { StudentAttendanceTab, StudentFeesTab, StudentMarksTab } from "@/components/students/student-record-tabs";
+import { batchNumbersFor, classBatchLabel, cleanClassBatch } from "@/lib/classBatches";
+import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import {
-  Pencil,
   Printer,
   ChevronRight,
   User,
@@ -23,11 +25,15 @@ import {
   IndianRupee,
   MessageSquare,
   GraduationCap,
-  Ban,
 } from "lucide-react";
 import { SharedHeader } from "@/components/layout/shared-header";
+import { MonthlyAttendanceReportButton } from "@/components/attendance/monthly-attendance-report";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { CallHistory } from "@/components/calls/call-history";
+import { StudentLifecycleActions, StudentHistory, AcademicHistory } from "@/components/students/lifecycle-actions";
+import { academicYearOfStudent, discontinueStudent, type AcademicRecord, type HistoryEntry } from "@/lib/studentLifecycle";
+import { useAuth } from "@/lib/auth-context";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -85,6 +91,13 @@ interface Student {
   balance?: number;
   discontinuedReason?: string;
   discontinuedDate?: string;
+  // Lifecycle
+  leadId?: string;
+  completedDate?: string;
+  history?: HistoryEntry[];
+  // Academic years
+  academicYear?: string;
+  academicRecords?: AcademicRecord[];
 }
 
 interface DiscontinueForm {
@@ -110,6 +123,19 @@ export default function StudentProfilePage() {
     billNo: "",
   });
   const [saving, setSaving] = useState(false);
+  const { user } = useAuth();
+  // Batches of the student's class (Classes & Subjects; Class 10 always 1–3), and theirs.
+  const { data: classRecords } = useFirestoreCollection<{ id: string; name?: string; classNumber?: string; board?: string; mode?: string; batchNo?: string }>("classes", student?.branchId ?? null);
+  const classBatches = student ? batchNumbersFor(classRecords, student.class, student.board) : [];
+  const myBatch = student && classBatches.includes(cleanClassBatch((student as any).classBatch)) ? cleanClassBatch((student as any).classBatch) : "";
+  // Bumped after a status change so the profile re-reads the record.
+  const [reloadKey, setReloadKey] = useState(0);
+  const reload = () => setReloadKey(k => k + 1);
+  // ?reactivate=1 (from the student's lead) opens the Reactivate dialog.
+  const [autoReactivate, setAutoReactivate] = useState(false);
+  useEffect(() => {
+    setAutoReactivate(new URLSearchParams(window.location.search).get("reactivate") === "1");
+  }, []);
 
   useEffect(() => {
     if (!id) return;
@@ -130,7 +156,7 @@ export default function StudentProfilePage() {
         }
       })
       .finally(() => setLoading(false));
-  }, [id]);
+  }, [id, reloadKey]);
 
   const getInitials = (name: string) =>
     name.split(" ").map((n) => n[0]).join("").toUpperCase().slice(0, 2);
@@ -147,19 +173,20 @@ export default function StudentProfilePage() {
     }
     setSaving(true);
     try {
-      // Build payload — omit keys that have no value (Firestore rejects undefined)
-      const payload: Record<string, any> = {
-        status: "Discontinued",
-        discontinuedReason: discontinueForm.reason,
-        discontinuedDate: discontinueForm.date,
-      };
-      if (discontinueForm.billNo)      payload.billNo       = discontinueForm.billNo;
-      if (discontinueForm.totalFees)   payload.totalFees    = Number(discontinueForm.totalFees);
-      if (discontinueForm.collectedFees) payload.collectedFees = Number(discontinueForm.collectedFees);
-      if (balance !== null)            payload.balance      = balance;
-      await updateDocument("students", id, payload);
-      setStudent((prev) => prev ? { ...prev, ...payload } : prev);
-      toast({ title: "Student Discontinued", description: `${student?.name} has been marked as Discontinued.` });
+      // Fee details — omit keys that have no value (Firestore rejects undefined)
+      const extra: Record<string, any> = {};
+      if (discontinueForm.billNo)      extra.billNo       = discontinueForm.billNo;
+      if (discontinueForm.totalFees)   extra.totalFees    = Number(discontinueForm.totalFees);
+      if (discontinueForm.collectedFees) extra.collectedFees = Number(discontinueForm.collectedFees);
+      if (balance !== null)            extra.balance      = balance;
+      if (!student) return;
+      // Records the discontinuation in the history and moves the student to Leads.
+      await discontinueStudent(student, {
+        reason: discontinueForm.reason, date: discontinueForm.date, extra,
+        by: user?.name ?? user?.email ?? "",
+      });
+      reload();
+      toast({ title: "Student Discontinued", description: `${student?.name} has been marked as Discontinued and moved to Leads.` });
       setShowDiscontinueDialog(false);
     } catch {
       toast({ variant: "destructive", title: "Error", description: "Could not update student status." });
@@ -197,6 +224,7 @@ export default function StudentProfilePage() {
   const statusColor =
     student.status === "Active" ? "bg-green-500/20 text-green-100 border-green-500/30" :
     student.status === "Discontinued" ? "bg-red-500/20 text-red-200 border-red-500/30" :
+    student.status === "Alumni" ? "bg-purple-500/20 text-purple-100 border-purple-400/30" :
     "bg-slate-500/20 text-slate-200 border-slate-500/30";
 
   return (
@@ -228,16 +256,21 @@ export default function StudentProfilePage() {
                   <h1 className="text-2xl md:text-3xl font-bold">{student.name}</h1>
                   <div className="flex gap-2 justify-center">
                     <Badge className={statusColor}>{student.status}</Badge>
+                    {student.status === "Active" && (student as any).alumniHold && (
+                      <Badge className="bg-amber-500/20 text-amber-100 border-amber-400/30" title={(student as any).alumniHoldReason || undefined}>
+                        Hold from auto Alumni{(student as any).alumniHoldReason ? ` · ${(student as any).alumniHoldReason}` : ""}
+                      </Badge>
+                    )}
                     <Badge className="bg-white/20 text-white border-white/30">{student.mode}</Badge>
+                    {myBatch && (
+                      <Badge className="bg-white/20 text-white border-white/30">{classBatchLabel(myBatch)}</Badge>
+                    )}
                   </div>
                 </div>
                 <p className="text-white/70 font-medium">Application No: {student.appNo ?? "—"}</p>
                 <div className="flex flex-wrap justify-center md:justify-start gap-x-4 gap-y-1 text-sm text-white/80">
                   <div className="flex items-center gap-1.5">
-                    <Building2 className="h-4 w-4" /> Class {student.class} · {student.board}
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <MapPin className="h-4 w-4" /> {student.branchId} Branch
+                    <Building2 className="h-4 w-4" /> Class {student.class} · {student.board} · {academicYearOfStudent(student)}
                   </div>
                   {student.school && (
                     <div className="flex items-center gap-1.5">
@@ -247,32 +280,32 @@ export default function StudentProfilePage() {
                 </div>
               </div>
               <div className="flex flex-wrap gap-2 justify-center md:justify-end">
-                <Button
-                  variant="outline"
-                  className="bg-white/10 border-white/20 text-white hover:bg-white/20"
-                  asChild
-                >
-                  <Link href={`/admin/students/${student.id}/edit`}>
-                    <Pencil className="mr-2 h-4 w-4" /> Edit
-                  </Link>
-                </Button>
-                {student.status !== "Discontinued" && (
-                  <Button
-                    variant="outline"
-                    className="bg-red-500/20 border-red-400/30 text-red-100 hover:bg-red-500/30"
-                    onClick={() => setShowDiscontinueDialog(true)}
-                  >
-                    <Ban className="mr-2 h-4 w-4" /> Mark Discontinued
-                  </Button>
-                )}
+                <StudentLifecycleActions
+                  student={student}
+                  onChanged={reload}
+                  autoOpenReactivate={autoReactivate}
+                  editHref={`/admin/students/${student.id}/edit`}
+                  onDiscontinue={() => setShowDiscontinueDialog(true)}
+                />
               </div>
             </div>
+
+            {/* Alumni banner */}
+            {student.status === "Alumni" && (
+              <div className="mt-4 bg-purple-500/20 border border-purple-400/30 rounded-lg p-3 flex flex-wrap gap-4 text-sm text-purple-100">
+                <span className="font-bold">Alumni</span>
+                <span>Completed Class {student.class}{student.completedDate ? ` on ${student.completedDate}` : ""}</span>
+              </div>
+            )}
 
             {/* Discontinued banner */}
             {student.status === "Discontinued" && (
               <div className="mt-4 bg-red-500/20 border border-red-400/30 rounded-lg p-3 flex flex-wrap gap-4 text-sm text-red-100">
                 <span><span className="font-bold">Reason:</span> {student.discontinuedReason ?? "—"}</span>
                 <span><span className="font-bold">Date:</span> {student.discontinuedDate ?? "—"}</span>
+                {student.leadId && (
+                  <Link href={`/admin/leads/${student.leadId}`} className="underline font-semibold">In Leads →</Link>
+                )}
                 {student.balance != null && (
                   <span><span className="font-bold">Balance Due:</span> ₹{student.balance.toLocaleString("en-IN")}</span>
                 )}
@@ -289,7 +322,8 @@ export default function StudentProfilePage() {
                   { value: "fees", label: "Fees" },
                   { value: "attendance", label: "Attendance" },
                   { value: "marks", label: "Marks" },
-                  { value: "activity", label: "Activity Log" },
+                  { value: "calls", label: "Calls" },
+                  { value: "activity", label: "History" },
                 ].map((tab) => (
                   <TabsTrigger
                     key={tab.value}
@@ -382,6 +416,12 @@ export default function StudentProfilePage() {
                           <p className="text-[10px] uppercase font-bold text-muted-foreground">Mode</p>
                           <Badge variant="secondary" className="text-[10px]">{student.mode}</Badge>
                         </div>
+                        {classBatches.length > 0 && (
+                          <div className="space-y-1">
+                            <p className="text-[10px] uppercase font-bold text-muted-foreground">Batch (Science &amp; Maths)</p>
+                            <p className="text-sm font-medium">{classBatchLabel(myBatch) || "Not assigned"}</p>
+                          </div>
+                        )}
                         <div className="space-y-1">
                           <p className="text-[10px] uppercase font-bold text-muted-foreground">Admission Date</p>
                           <p className="text-sm font-medium">{student.admissionDate ?? "—"}</p>
@@ -404,65 +444,42 @@ export default function StudentProfilePage() {
 
               {/* Fees Tab */}
               <TabsContent value="fees" className="mt-0 space-y-6">
-                {student.status === "Discontinued" && student.totalFees != null ? (
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <Card className="border-none shadow-sm border-l-4 border-[#1E2A4A]">
-                      <CardContent className="pt-6">
-                        <p className="text-xs font-bold text-muted-foreground uppercase">Total Fees</p>
-                        <h3 className="text-2xl font-bold text-[#1E2A4A] mt-1">₹{(student.totalFees ?? 0).toLocaleString("en-IN")}</h3>
-                      </CardContent>
-                    </Card>
-                    <Card className="border-none shadow-sm border-l-4 border-green-600">
-                      <CardContent className="pt-6">
-                        <p className="text-xs font-bold text-muted-foreground uppercase">Collected</p>
-                        <h3 className="text-2xl font-bold text-green-600 mt-1">₹{(student.collectedFees ?? 0).toLocaleString("en-IN")}</h3>
-                      </CardContent>
-                    </Card>
-                    <Card className="border-none shadow-sm border-l-4 border-red-500">
-                      <CardContent className="pt-6">
-                        <p className="text-xs font-bold text-muted-foreground uppercase">Balance Due</p>
-                        <h3 className="text-2xl font-bold text-red-500 mt-1">₹{(student.balance ?? 0).toLocaleString("en-IN")}</h3>
-                      </CardContent>
-                    </Card>
-                  </div>
-                ) : (
-                  <Card className="border-none shadow-sm">
-                    <CardContent className="p-8 text-center text-muted-foreground text-sm">
-                      <IndianRupee className="h-10 w-10 mx-auto mb-3 opacity-20" />
-                      <p>Fee records will appear here once available.</p>
-                    </CardContent>
-                  </Card>
-                )}
+                <StudentFeesTab studentId={student.id} branchId={student.branchId}
+                  legacy={student.status === "Discontinued" && student.totalFees != null
+                    ? { total: student.totalFees, collected: student.collectedFees, balance: student.balance } : null} />
               </TabsContent>
 
               {/* Attendance Tab */}
               <TabsContent value="attendance" className="mt-0">
-                <Card className="border-none shadow-sm">
-                  <CardContent className="p-8 text-center text-muted-foreground text-sm">
-                    <ClipboardCheck className="h-10 w-10 mx-auto mb-3 opacity-20" />
-                    <p>Attendance records will appear here.</p>
-                  </CardContent>
-                </Card>
+                <StudentAttendanceTab studentId={student.id} branchId={student.branchId}
+                  action={
+                    <MonthlyAttendanceReportButton
+                      label="Download Monthly Report (PDF)"
+                      student={{ id: student.id, name: student.name, class: student.class, board: student.board, subjects: (student as any).subjects }}
+                    />
+                  } />
               </TabsContent>
 
               {/* Marks Tab */}
               <TabsContent value="marks" className="mt-0">
-                <Card className="border-none shadow-sm">
-                  <CardContent className="p-8 text-center text-muted-foreground text-sm">
-                    <FileText className="h-10 w-10 mx-auto mb-3 opacity-20" />
-                    <p>Assessment records will appear here.</p>
-                  </CardContent>
-                </Card>
+                <StudentMarksTab studentId={student.id} branchId={student.branchId} />
+              </TabsContent>
+
+              {/* Calls Tab — click-to-call + incoming / outgoing history */}
+              <TabsContent value="calls" className="mt-0">
+                <CallHistory
+                  target={{ studentId: student.id, name: student.name }}
+                  phones={[student.phone, student.whatsapp]}
+                  branchId={student.branchId}
+                />
               </TabsContent>
 
               {/* Activity Log Tab */}
               <TabsContent value="activity" className="mt-0">
-                <Card className="border-none shadow-sm">
-                  <CardContent className="p-8 text-center text-muted-foreground text-sm">
-                    <History className="h-10 w-10 mx-auto mb-3 opacity-20" />
-                    <p>Activity log will appear here.</p>
-                  </CardContent>
-                </Card>
+                <div className="space-y-6">
+                  <AcademicHistory student={student} />
+                  <StudentHistory student={student} />
+                </div>
               </TabsContent>
             </CardContent>
           </Tabs>

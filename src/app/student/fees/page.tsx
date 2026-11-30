@@ -159,7 +159,7 @@ export default function StudentFeesPage() {
 
       {unlinked && !busy && (
         <div className="bg-amber-50 border border-amber-200 text-amber-800 text-sm p-4 rounded-xl">
-          Your login is not linked to a student record yet. Please contact your branch office.
+          Your login is not linked to a student record yet. Please contact the academy office.
         </div>
       )}
 

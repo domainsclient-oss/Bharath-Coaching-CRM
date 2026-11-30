@@ -31,10 +31,12 @@ import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { addDocument, updateDocument, deleteDocument } from "@/services/firestoreService";
 import { toast } from "@/hooks/use-toast";
 import type { Question, QuestionType, DifficultyLevel } from "@/data/assessmentData";
+import { CLASSES as ALL_CLASSES } from "@/config/academics";
+import { useClassSubjects } from "@/hooks/use-class-subjects";
 
 // ── constants ──────────────────────────────────────────────────────────────────
-const SUBJECTS = ["Physics", "Chemistry", "Mathematics", "Biology", "English", "History", "Geography", "Computer Science"];
-const CLASSES  = ["6", "7", "8", "9", "10", "11", "12"];
+// Class 1–12, the one class list used across the CRM.
+const CLASSES  = ALL_CLASSES;
 
 const TYPE_COLORS: Record<QuestionType, string> = {
   MCQ:            "bg-blue-100 text-blue-700",
@@ -79,10 +81,22 @@ export default function QuestionBankPage() {
   const [saving, setSaving]     = useState(false);
   const [deleting, setDeleting] = useState(false);
 
+  // Subjects from Academics → Subjects (for the chosen class in the form).
+  const { all: allSubjects } = useClassSubjects();
   const { register, handleSubmit, control, reset, formState: { errors } } = useForm<FormData>({
     resolver: zodResolver(questionSchema),
     defaultValues: { type: "MCQ", difficulty: "Medium", marks: 1, options: ["", "", "", ""] },
   });
+  // Class picked in the form → that class's subjects; none picked → every subject.
+  const formClass = useWatch({ control, name: "class" });
+  const formSubject = useWatch({ control, name: "subject" });
+  const { options: classSubjects } = useClassSubjects(formClass, undefined, formSubject ? [formSubject] : []);
+  const formSubjects = formClass ? classSubjects : [...new Set([...allSubjects, ...(formSubject ? [formSubject] : [])])];
+  // Filter: every subject in Academics → Subjects, plus any already on a question.
+  const filterSubjects = useMemo(
+    () => [...new Set([...allSubjects, ...questions.map(q => q.subject).filter(Boolean)])].sort((x, y) => x.localeCompare(y)),
+    [allSubjects, questions],
+  );
   const qType = useWatch({ control, name: "type" });
 
   // ── KPI counts ───────────────────────────────────────────────────────────────
@@ -242,7 +256,7 @@ export default function QuestionBankPage() {
                 <SelectTrigger className="w-40"><SelectValue placeholder="Subject" /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">All Subjects</SelectItem>
-                  {SUBJECTS.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+                  {filterSubjects.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}
                 </SelectContent>
               </Select>
 
@@ -370,9 +384,9 @@ export default function QuestionBankPage() {
                 <Label className="text-xs font-semibold">Subject</Label>
                 <Controller name="subject" control={control} render={({ field }) => (
                   <Select value={field.value} onValueChange={field.onChange}>
-                    <SelectTrigger><SelectValue placeholder="Select subject" /></SelectTrigger>
+                    <SelectTrigger><SelectValue placeholder={formClass ? "Select subject" : "Select subject (or class first)"} /></SelectTrigger>
                     <SelectContent>
-                      {SUBJECTS.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+                      {formSubjects.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}
                     </SelectContent>
                   </Select>
                 )} />

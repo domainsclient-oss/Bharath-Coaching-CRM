@@ -7,6 +7,7 @@ import {
   attendanceService,
 } from './firestoreService';
 import { startOfMonth, endOfMonth, subMonths, format } from 'date-fns';
+import { feeBalance, linkFees } from '@/lib/feeStudents';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -161,29 +162,32 @@ export interface FeeAlert {
 const getFeeAlerts = async (branchId: string): Promise<FeeAlert[]> => {
   const now = new Date();
 
-  const fees = await safeFetch(
-    () => feeService.query(
-      [
-        { field: 'branchId', operator: '==', value: branchId                       },
-        { field: 'status',   operator: 'in', value: ['Unpaid', 'Partially Paid']   },
-      ],
-      { field: 'dueDate', direction: 'asc' },
-      5
+  // Every fee still owed, then only those of students on the All Students list
+  // (never a removed student's — lib/feeStudents), soonest due first, top 5.
+  const [fees, students] = await Promise.all([
+    safeFetch(
+      () => feeService.query([
+        { field: 'branchId', operator: '==', value: branchId                     },
+        { field: 'status',   operator: 'in', value: ['Unpaid', 'Partially Paid'] },
+      ]),
+      [] as any[]
     ),
-    []
-  );
+    safeFetch(() => studentService.query([{ field: 'branchId', operator: '==', value: branchId }]), [] as any[]),
+  ]);
 
-  return fees.map((f: any) => {
-    const due = toDate(f.dueDate);
-    return {
-      id:      f.id      ?? '',
-      name:    f.name    ?? f.studentName ?? 'Unknown',
-      class:   f.class   ?? f.className   ?? '—',
+  return linkFees(fees as any[], students as any[])
+    .map(({ fee: f, student: st }: { fee: any; student: any }) => ({ f, st, balance: feeBalance(f), due: toDate(f.dueDate) }))
+    .filter(x => x.balance > 0)
+    .sort((a, b) => a.due.getTime() - b.due.getTime())
+    .slice(0, 5)
+    .map(({ f, st, balance, due }) => ({
+      id:      f.id ?? '',
+      name:    st.name || f.studentName || f.name || 'Unknown',
+      class:   f.class ?? f.className ?? st.class ?? '—',
       dueDate: due,
-      amount:  f.balance ?? f.amount      ?? 0,
+      amount:  balance,
       overdue: due < now,
-    };
-  });
+    }));
 };
 
 // ── Recent Enquiries ──────────────────────────────────────────────────────────

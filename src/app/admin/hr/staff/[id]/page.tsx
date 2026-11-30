@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { ClassPicker } from "@/components/academics/class-picker";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -20,10 +21,11 @@ import { getDocument, addDocument, updateDocument } from "@/services/firestoreSe
 import { toast } from "@/hooks/use-toast";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PhoneInput } from "@/components/ui/phone-input";
+import { SubjectPicker } from "@/components/academics/subject-picker";
 
 const staffSchema = z.object({
   name:          z.string().min(2, "Name is required"),
-  role:          z.enum(["Teacher", "Admin", "Support", "Principal"]),
+  role:          z.enum(["Teacher", "Admin"], { message: "Select a role" }),
   dob:           z.string().min(1, "Date of birth is required"),
   gender:        z.enum(["Male", "Female"], { message: "Select a gender" }),
   phone:         z.string().min(10, "Enter a valid phone number"),
@@ -33,6 +35,7 @@ const staffSchema = z.object({
   experience:    z.coerce.number().min(0, "Experience cannot be negative"),
   subjects:      z.array(z.string()),
   classes:       z.array(z.string()),
+  // Monthly salary is the Base Salary used by Payroll.
   salary:        z.coerce.number().min(1000, "Salary seems too low"),
   bankName:      z.string().optional(),
   accountNo:     z.string().optional(),
@@ -48,43 +51,6 @@ const STEPS = [
   { id: 3, name: "Salary & Financial" },
   { id: 4, name: "System & Status" },
 ];
-
-function MultiSelect({
-  value,
-  onChange,
-  placeholder,
-}: {
-  value: string[];
-  onChange: (val: string[]) => void;
-  placeholder: string;
-}) {
-  const [inputValue, setInputValue] = useState("");
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter" && inputValue.trim()) {
-      e.preventDefault();
-      if (!value.includes(inputValue.trim())) {
-        onChange([...value, inputValue.trim()]);
-      }
-      setInputValue("");
-    }
-  };
-  return (
-    <div>
-      <div className="flex flex-wrap gap-2 mb-2">
-        {value.map((tag) => (
-          <Badge key={tag} variant="secondary">
-            {tag}{" "}
-            <X
-              className="ml-1 h-3 w-3 cursor-pointer"
-              onClick={() => onChange(value.filter((t) => t !== tag))}
-            />
-          </Badge>
-        ))}
-      </div>
-      <Input value={inputValue} onChange={(e) => setInputValue(e.target.value)} onKeyDown={handleKeyDown} placeholder={placeholder} />
-    </div>
-  );
-}
 
 export default function StaffProfilePage() {
   const router = useRouter();
@@ -115,7 +81,8 @@ export default function StaffProfilePage() {
         setStaffDoc(doc);
         reset({
           name:          doc.name          ?? "",
-          role:          doc.role          ?? "Teacher",
+          // Principal / Support were removed: such staff must pick Teacher or Admin
+          role:          (["Teacher", "Admin"].includes(doc.role) ? doc.role : undefined) as StaffForm["role"],
           dob:           doc.dob           ?? "",
           gender:        doc.gender        ?? "Male",
           phone:         doc.phone         ?? "",
@@ -198,11 +165,7 @@ export default function StaffProfilePage() {
             <CardTitle>
               {isNew ? "Add New Staff Member" : (isEdit ? `Edit Profile: ${staffDoc?.name}` : staffDoc?.name)}
             </CardTitle>
-            <CardDescription>
-              {isNew
-                ? "Follow the steps to add a new staff member."
-                : `Staff ID: ${staffDoc?.staffId ?? id}`}
-            </CardDescription>
+            {isNew && <CardDescription>Follow the steps to add a new staff member.</CardDescription>}
           </CardHeader>
         </Card>
 
@@ -244,7 +207,7 @@ export default function StaffProfilePage() {
                         <Select onValueChange={field.onChange} value={field.value}>
                           <SelectTrigger><SelectValue placeholder="Select role" /></SelectTrigger>
                           <SelectContent>
-                            {["Teacher", "Admin", "Support", "Principal"].map((r) => (
+                            {["Teacher", "Admin"].map((r) => (
                               <SelectItem key={r} value={r}>{r}</SelectItem>
                             ))}
                           </SelectContent>
@@ -307,13 +270,13 @@ export default function StaffProfilePage() {
                     <div className="space-y-2">
                       <Label>Subjects Taught</Label>
                       <Controller name="subjects" control={control} render={({ field }) => (
-                        <MultiSelect {...field} placeholder="Type subject and press Enter..." />
+                        <SubjectPicker value={field.value ?? []} onChange={field.onChange} />
                       )} />
                     </div>
                     <div className="space-y-2">
                       <Label>Classes Handled</Label>
                       <Controller name="classes" control={control} render={({ field }) => (
-                        <MultiSelect {...field} placeholder="Type class and press Enter..." />
+                        <ClassPicker value={field.value ?? []} onChange={field.onChange} />
                       )} />
                     </div>
                   </div>
@@ -325,6 +288,7 @@ export default function StaffProfilePage() {
                       <Label>Monthly Salary (₹) *</Label>
                       <Input type="number" {...register("salary")} />
                       {errors.salary && <p className="text-red-500 text-xs">{errors.salary.message}</p>}
+                      <p className="text-xs text-muted-foreground">Used as the Base Salary in Payroll.</p>
                     </div>
                     <div className="space-y-2">
                       <Label>Bank Name</Label>

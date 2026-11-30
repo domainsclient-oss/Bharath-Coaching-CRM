@@ -9,10 +9,13 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { TablePager, usePaged } from "@/components/ui/table-pager";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { toast } from "@/hooks/use-toast";
+import { BackToReports } from "@/components/reports/back-to-reports";
+import { PeriodFilter, usePeriod } from "@/components/reports/period-filter";
 
 interface LessonPlan {
   id: string;
@@ -22,7 +25,7 @@ interface LessonPlan {
   teacher: string;
   date: string;
   duration: string;
-  status: "Draft" | "Approved" | "Completed";
+  status: string;   // Draft | Pending Approval | Sent Back | Approved | Completed
   objectives?: string;
   topics?: string;
   branchId: string;
@@ -32,6 +35,8 @@ const STATUS_COLOR: Record<string, string> = {
   Completed: "bg-green-100 text-green-700",
   Approved:  "bg-blue-100 text-blue-700",
   Draft:     "bg-amber-100 text-amber-700",
+  "Pending Approval": "bg-orange-100 text-orange-700",
+  "Sent Back": "bg-red-100 text-red-700",
 };
 
 export default function LessonPlansReportPage() {
@@ -45,31 +50,42 @@ export default function LessonPlansReportPage() {
   const subjects = useMemo(() => ["All", ...Array.from(new Set(all.map(l => l.subject).filter(Boolean))).sort()], [all]);
   const classes  = useMemo(() => ["All", ...Array.from(new Set(all.map(l => l.className).filter(Boolean))).sort()], [all]);
 
+  // Year + Month filter on the plan date.
+  const planDates = useMemo(() => all.map(l => l.date), [all]);
+  const period = usePeriod(planDates);
+
   const filtered = useMemo(() =>
     all.filter(l =>
       (subjectF === "All" || l.subject   === subjectF) &&
       (statusF  === "All" || l.status    === statusF)  &&
-      (classF   === "All" || l.className === classF)
-    ), [all, subjectF, statusF, classF]);
+      (classF   === "All" || l.className === classF)   &&
+      period.match(l.date)
+    ), [all, subjectF, statusF, classF, period]);
+
+  // Cards and the subject breakdown count the plans in the chosen period.
+  const inPeriod = useMemo(() => all.filter(l => period.match(l.date)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [all, period.year, period.month]);
 
   const kpi = useMemo(() => ({
-    total:      all.length,
-    completed:  all.filter(l => l.status === "Completed").length,
-    approved:   all.filter(l => l.status === "Approved").length,
-    draft:      all.filter(l => l.status === "Draft").length,
-  }), [all]);
+    total:      inPeriod.length,
+    completed:  inPeriod.filter(l => l.status === "Completed").length,
+    approved:   inPeriod.filter(l => l.status === "Approved").length,
+    draft:      inPeriod.filter(l => l.status === "Draft").length,
+    pending:    inPeriod.filter(l => l.status === "Pending Approval").length,
+  }), [inPeriod]);
 
   // Subject-wise breakdown
   const subjectBreakdown = useMemo(() => {
     const map: Record<string, { total: number; completed: number }> = {};
-    all.forEach(l => {
+    inPeriod.forEach(l => {
       const sub = l.subject ?? "Unknown";
       if (!map[sub]) map[sub] = { total: 0, completed: 0 };
       map[sub].total++;
       if (l.status === "Completed") map[sub].completed++;
     });
     return Object.entries(map).sort((a, b) => b[1].total - a[1].total);
-  }, [all]);
+  }, [inPeriod]);
 
   const handleExport = () => {
     const headers = ["#", "Title", "Subject", "Class", "Teacher", "Date", "Duration", "Status"];
@@ -79,15 +95,19 @@ export default function LessonPlansReportPage() {
     const csv = [headers, ...rows].map(r => r.join(",")).join("\n");
     const blob = new Blob([csv], { type: "text/csv" });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement("a"); a.href = url; a.download = "lesson-plans-report.csv"; a.click();
+    const a = document.createElement("a"); a.href = url; a.download = `lesson-plans-report-${period.fileTag}.csv`; a.click();
     URL.revokeObjectURL(url);
     toast({ title: "Report Exported", description: `${filtered.length} records exported.` });
   };
+
+  // Long tables are paged (export, if any, still includes every row).
+  const pageRows = usePaged(filtered);
 
   return (
     <div className="flex flex-col min-h-screen bg-[#F5F7FA]">
       <SharedHeader title="Lesson Plans Report" />
       <main className="p-4 md:p-6 lg:p-8 space-y-6 animate-in fade-in duration-500">
+        <BackToReports />
         <div className="flex items-center text-xs text-muted-foreground gap-2">
           <Link href="/admin" className="hover:text-[#0D7C8F]">Dashboard</Link>
           <ChevronRight className="h-3 w-3" />
@@ -97,12 +117,13 @@ export default function LessonPlansReportPage() {
         </div>
 
         {/* KPI */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
           {[
             { label: "Total Plans",  value: kpi.total,     color: "text-[#1E2A4A]", bg: "bg-blue-100",  icon: LayoutList  },
             { label: "Completed",    value: kpi.completed, color: "text-green-600", bg: "bg-green-100", icon: CheckCircle },
             { label: "Approved",     value: kpi.approved,  color: "text-blue-600",  bg: "bg-blue-100",  icon: BookOpen    },
             { label: "Draft",        value: kpi.draft,     color: "text-amber-600", bg: "bg-amber-100", icon: FileText    },
+            { label: "Waiting Approval", value: kpi.pending, color: "text-orange-600", bg: "bg-orange-100", icon: FileText },
           ].map(c => {
             const Icon = c.icon;
             return (
@@ -169,11 +190,12 @@ export default function LessonPlansReportPage() {
               <Select value={statusF} onValueChange={setStatusF}>
                 <SelectTrigger className="w-32 h-8 text-xs"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  {["All", "Completed", "Approved", "Draft"].map(s =>
+                  {["All", "Completed", "Approved", "Pending Approval", "Sent Back", "Draft"].map(s =>
                     <SelectItem key={s} value={s}>{s === "All" ? "All Status" : s}</SelectItem>
                   )}
                 </SelectContent>
               </Select>
+              <PeriodFilter period={period} />
               <Button size="sm" className="h-8 bg-[#1E2A4A] hover:bg-[#0D7C8F] gap-1.5"
                 onClick={handleExport} disabled={loading || filtered.length === 0}>
                 <Download className="h-3.5 w-3.5" /> Export
@@ -202,9 +224,9 @@ export default function LessonPlansReportPage() {
                 ))
               ) : filtered.length === 0 ? (
                 <TableRow><TableCell colSpan={8} className="h-20 text-center text-muted-foreground">No records found.</TableCell></TableRow>
-              ) : filtered.map((l, i) => (
+              ) : pageRows.items.map((l, i) => (
                 <TableRow key={l.id} className="hover:bg-slate-50/50">
-                  <TableCell className="text-xs text-muted-foreground">{i + 1}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground">{pageRows.start + i + 1}</TableCell>
                   <TableCell className="font-semibold text-sm text-[#1E2A4A]">{l.title}</TableCell>
                   <TableCell><Badge className="bg-purple-100 text-purple-700 text-[10px]">{l.subject}</Badge></TableCell>
                   <TableCell className="text-center text-sm">{l.className}</TableCell>
@@ -216,6 +238,7 @@ export default function LessonPlansReportPage() {
               ))}
             </TableBody>
           </Table>
+          <TablePager pager={pageRows} label="plans" />
         </Card>
       </main>
     </div>

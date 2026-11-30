@@ -19,7 +19,6 @@ import {
   query,
   where,
   onSnapshot,
-  orderBy,
   QueryConstraint,
   DocumentData,
 } from "firebase/firestore";
@@ -45,6 +44,26 @@ export interface UseFirestoreCollectionResult<T> {
   data: T[];
   loading: boolean;
   error: string | null;
+}
+
+/** Sort key for Timestamps, dates, ISO strings and numbers; missing values sort last. */
+function sortKey(v: unknown): number | string | null {
+  if (v == null || v === "") return null;
+  if (typeof v === "number") return v;
+  if (typeof v === "string") return v;
+  if (v instanceof Date) return v.getTime();
+  const t = v as { toMillis?: () => number; seconds?: number };
+  if (typeof t.toMillis === "function") return t.toMillis();
+  if (typeof t.seconds === "number") return t.seconds * 1000;
+  return String(v);
+}
+export function compareField(a: unknown, b: unknown, dir: "asc" | "desc"): number {
+  const ka = sortKey(a), kb = sortKey(b);
+  if (ka === null && kb === null) return 0;
+  if (ka === null) return 1;            // undated last, both directions
+  if (kb === null) return -1;
+  const c = typeof ka === "number" && typeof kb === "number" ? ka - kb : String(ka).localeCompare(String(kb));
+  return dir === "desc" ? -c : c;
 }
 
 export function useFirestoreCollection<T extends DocumentData & { id?: string }>(
@@ -89,59 +108,28 @@ export function useFirestoreCollection<T extends DocumentData & { id?: string }>
       constraints.push(where(c.field, c.operator, c.value));
     });
 
-    // Try with orderBy first; fall back silently if index is missing
-    const buildQuery = (withOrder: boolean) =>
-      query(
-        collection(db, collectionName),
-        ...constraints,
-        ...(withOrder ? [orderBy(orderByField, orderByDir)] : [])
-      );
-
-    // Track active unsubscribe so we can swap cleanly on fallback
-    let activeUnsub: (() => void) | null = null;
-
-    const startFallback = () => {
-      console.warn(
-        `[useFirestoreCollection] Missing Firestore index for '${collectionName}' ordered by '${orderByField}'. ` +
-        "Falling back to unordered query."
-      );
-      // Clean up the failed ordered listener first
-      if (activeUnsub) { activeUnsub(); activeUnsub = null; }
-
-      activeUnsub = onSnapshot(
-        buildQuery(false),
-        (snap) => {
-          const docs = snap.docs.map(d => ({ id: d.id, ...d.data() } as unknown as T));
-          setData(docs);
-          setLoading(false);
-        },
-        (fallbackErr) => {
-          console.error(`[useFirestoreCollection] Fatal error on '${collectionName}':`, fallbackErr);
-          setError("Failed to load data. Please try again.");
-          setLoading(false);
-        }
-      );
-    };
-
-    activeUnsub = onSnapshot(
-      buildQuery(true),
+    // Fetched WITHOUT orderBy and sorted here. A Firestore orderBy leaves out
+    // every document that lacks the field — records saved in bulk (attendance,
+    // marks) have no createdAt — and needs a composite index. Sorting in the
+    // browser keeps every record, whatever indexes exist; undated ones go last.
+    const q = query(collection(db, collectionName), ...constraints);
+    const activeUnsub = onSnapshot(
+      q,
       (snap) => {
-        const docs = snap.docs.map(d => ({ id: d.id, ...d.data() } as unknown as T));
+        // "estimate": a just-saved record gets its expected time instead of null, so it sorts in place at once.
+        const docs = snap.docs.map(d => ({ id: d.id, ...d.data({ serverTimestamps: "estimate" }) } as unknown as T));
+        docs.sort((x, y) => compareField((x as any)[orderByField], (y as any)[orderByField], orderByDir));
         setData(docs);
         setLoading(false);
       },
       (err) => {
-        if (err.code === "failed-precondition") {
-          startFallback();
-        } else {
-          console.error(`[useFirestoreCollection] Error on '${collectionName}':`, err);
-          setError("Failed to load data. Please try again.");
-          setLoading(false);
-        }
+        console.error(`[useFirestoreCollection] Error on '${collectionName}':`, err);
+        setError("Failed to load data. Please try again.");
+        setLoading(false);
       }
     );
 
-    return () => { if (activeUnsub) activeUnsub(); };
+    return () => activeUnsub();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [collectionName, branchId, filterByBranch, orderByField, orderByDir]);
 

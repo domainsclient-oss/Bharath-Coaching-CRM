@@ -15,6 +15,9 @@ import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { toast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
+import { BackToReports } from "@/components/reports/back-to-reports";
+import { PeriodFilter, usePeriod } from "@/components/reports/period-filter";
+import { BulkDeleteBar, ConfirmLogDelete, RowBox, RowDeleteButton, SelectAllBox, useLogDelete } from "@/components/reports/log-delete";
 
 type ActionType = "Login" | "Logout" | "Create" | "Update" | "Delete" | "Export" | "Permission Change";
 type Severity   = "Info" | "Warning" | "Critical";
@@ -72,29 +75,41 @@ export default function AuditTrailPage() {
 
   const modules = useMemo(() => ["All", ...Array.from(new Set(all.map(l => l.module).filter(Boolean))).sort()], [all]);
 
+  // Year + Month filter on each entry's timestamp.
+  const logDates = useMemo(() => all.map(l => l.timestamp), [all]);
+  const period = usePeriod(logDates);
+  const periodLogs = useMemo(() => all.filter(l => period.match(l.timestamp)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [all, period.year, period.month]);
+
   const filtered = useMemo(() =>
-    all.filter(l =>
+    periodLogs.filter(l =>
       (actionF   === "All" || l.action   === actionF)   &&
       (severityF === "All" || l.severity === severityF) &&
       (moduleF   === "All" || l.module   === moduleF)   &&
       (l.user?.toLowerCase().includes(search.toLowerCase()) ||
        l.details?.toLowerCase().includes(search.toLowerCase()))
-    ), [all, actionF, severityF, moduleF, search]);
+    ), [periodLogs, actionF, severityF, moduleF, search]);
 
   // Reset to first page whenever filters or page size change
-  useEffect(() => { setPage(0); }, [search, actionF, severityF, moduleF, pageSize]);
+  useEffect(() => { setPage(0); }, [search, actionF, severityF, moduleF, pageSize, period.year, period.month]);
 
   const totalPages  = Math.max(1, Math.ceil(filtered.length / pageSize));
   const pageStart   = page * pageSize;
   const pageEnd     = Math.min(pageStart + pageSize, filtered.length);
   const paginated   = filtered.slice(pageStart, pageEnd);
 
+  // Delete (super admin only): one row, ticked rows, or everything the filters show.
+  const del = useLogDelete("Audit Trail");
+  const rowOf = (l: AuditLog) => ({ key: l.id, ids: [l.id] });
+  const filteredRows = useMemo(() => filtered.map(rowOf), [filtered]);
+
   const kpi = useMemo(() => ({
-    total:    all.length,
-    critical: all.filter(l => l.severity === "Critical").length,
-    warnings: all.filter(l => l.severity === "Warning").length,
-    logins:   all.filter(l => l.action === "Login").length,
-  }), [all]);
+    total:    periodLogs.length,
+    critical: periodLogs.filter(l => l.severity === "Critical").length,
+    warnings: periodLogs.filter(l => l.severity === "Warning").length,
+    logins:   periodLogs.filter(l => l.action === "Login").length,
+  }), [periodLogs]);
 
   const handleExport = () => {
     const headers = ["#", "Timestamp", "User", "Role", "Action", "Module", "Details", "Severity"];
@@ -104,7 +119,7 @@ export default function AuditTrailPage() {
     const csv = [headers, ...rows].map(r => r.join(",")).join("\n");
     const blob = new Blob([csv], { type: "text/csv" });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement("a"); a.href = url; a.download = "audit-trail.csv"; a.click();
+    const a = document.createElement("a"); a.href = url; a.download = `audit-trail-${period.fileTag}.csv`; a.click();
     URL.revokeObjectURL(url);
     toast({ title: "Audit Log Exported", description: `${filtered.length} events exported.` });
   };
@@ -113,6 +128,7 @@ export default function AuditTrailPage() {
     <div className="flex flex-col min-h-screen bg-[#F5F7FA]">
       <SharedHeader title="Audit Trail Report" />
       <main className="p-4 md:p-6 lg:p-8 space-y-6 animate-in fade-in duration-500">
+        <BackToReports />
         <div className="flex items-center text-xs text-muted-foreground gap-2">
           <Link href="/admin" className="hover:text-[#0D7C8F]">Dashboard</Link>
           <ChevronRight className="h-3 w-3" />
@@ -180,6 +196,7 @@ export default function AuditTrailPage() {
                   {["All","Info","Warning","Critical"].map(s => <SelectItem key={s} value={s}>{s === "All" ? "All Severity" : s}</SelectItem>)}
                 </SelectContent>
               </Select>
+              <PeriodFilter period={period} />
               <Select value={String(pageSize)} onValueChange={v => setPageSize(Number(v))}>
                 <SelectTrigger className="w-24 h-8 text-xs"><SelectValue /></SelectTrigger>
                 <SelectContent>
@@ -194,9 +211,11 @@ export default function AuditTrailPage() {
               </Button>
             </div>
           </CardHeader>
+          <BulkDeleteBar ctl={del} filteredRows={filteredRows} noun="entry" />
           <Table>
             <TableHeader className="bg-slate-50">
               <TableRow>
+                {del.allowed && <TableHead className="w-8"><SelectAllBox ctl={del} rows={paginated.map(rowOf)} /></TableHead>}
                 <TableHead>#</TableHead>
                 <TableHead>Timestamp</TableHead>
                 <TableHead>User</TableHead>
@@ -204,23 +223,25 @@ export default function AuditTrailPage() {
                 <TableHead>Module</TableHead>
                 <TableHead>Details</TableHead>
                 <TableHead>Severity</TableHead>
+                {del.allowed && <TableHead className="w-10" />}
               </TableRow>
             </TableHeader>
             <TableBody>
               {loading ? (
                 [...Array(5)].map((_, i) => (
                   <TableRow key={i}>
-                    {[...Array(7)].map((__, j) => <TableCell key={j}><Skeleton className="h-4 w-full" /></TableCell>)}
+                    {[...Array(del.allowed ? 9 : 7)].map((__, j) => <TableCell key={j}><Skeleton className="h-4 w-full" /></TableCell>)}
                   </TableRow>
                 ))
               ) : filtered.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={7} className="h-24 text-center text-muted-foreground">
+                  <TableCell colSpan={del.allowed ? 9 : 7} className="h-24 text-center text-muted-foreground">
                     No audit events yet. Events are recorded automatically on login/logout.
                   </TableCell>
                 </TableRow>
               ) : paginated.map((l, i) => (
                 <TableRow key={l.id} className={`hover:bg-slate-50/50 ${l.severity === "Critical" ? "bg-red-50/20" : l.severity === "Warning" ? "bg-amber-50/10" : ""}`}>
+                  {del.allowed && <TableCell><RowBox ctl={del} row={rowOf(l)} /></TableCell>}
                   <TableCell className="text-xs text-muted-foreground">{pageStart + i + 1}</TableCell>
                   <TableCell className="text-xs font-mono whitespace-nowrap">{l.timestamp ? new Date(l.timestamp).toLocaleString("en-IN", { dateStyle: "short", timeStyle: "medium" }) : "—"}</TableCell>
                   <TableCell>
@@ -231,6 +252,7 @@ export default function AuditTrailPage() {
                   <TableCell className="text-xs text-muted-foreground">{l.module}</TableCell>
                   <TableCell className="text-xs max-w-[220px] text-[#1E2A4A]">{l.details}</TableCell>
                   <TableCell><Badge className={cn("text-[10px]", SEVERITY_COLOR[l.severity] ?? FALLBACK_COLOR)}>{l.severity}</Badge></TableCell>
+                  {del.allowed && <TableCell className="text-right"><RowDeleteButton ctl={del} row={rowOf(l)} label="this entry" /></TableCell>}
                 </TableRow>
               ))}
             </TableBody>
@@ -269,6 +291,7 @@ export default function AuditTrailPage() {
           )}
         </Card>
       </main>
+      <ConfirmLogDelete ctl={del} />
     </div>
   );
 }

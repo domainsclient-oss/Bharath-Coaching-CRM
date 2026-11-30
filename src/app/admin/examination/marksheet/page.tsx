@@ -2,7 +2,7 @@
 
 import { useState, useMemo } from "react";
 import Link from "next/link";
-import { ChevronRight, Printer, BookOpen } from "lucide-react";
+import { ChevronRight, Printer } from "lucide-react";
 import { SharedHeader } from "@/components/layout/shared-header";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -16,17 +16,7 @@ import {
 import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { useSettings } from "@/context/SettingsContext";
-
-const GRADE_COLORS: Record<string, string> = {
-  "A+": "text-green-700 bg-green-100",
-  "A":  "text-green-600 bg-green-50",
-  "B+": "text-blue-700 bg-blue-100",
-  "B":  "text-blue-600 bg-blue-50",
-  "C+": "text-amber-700 bg-amber-100",
-  "C":  "text-amber-600 bg-amber-50",
-  "D":  "text-orange-600 bg-orange-50",
-  "F":  "text-red-600 bg-red-100",
-};
+import { printOnlyCss } from "@/lib/printOnly";
 
 export default function MarksheetPage() {
   const { currentBranch } = useBranch();
@@ -37,7 +27,7 @@ export default function MarksheetPage() {
 
   const { data: allExams } = useFirestoreCollection<any>("exams", currentBranch, { orderByField: "date", orderByDir: "desc" });
   const { data: allStudents } = useFirestoreCollection<any>("students", currentBranch);
-  const { data: allMarks } = useFirestoreCollection<any>("marks", currentBranch, { filterByBranch: false });
+  const { data: allMarks } = useFirestoreCollection<any>("marks", currentBranch, { orderByField: "date" });
 
   const branchExams = useMemo(
     () => allExams.filter((e: any) => e.status === "Completed"),
@@ -143,14 +133,16 @@ export default function MarksheetPage() {
         {/* Marksheet */}
         {markRecord && selectedExam && selectedStudent ? (
           <Card className="border-none shadow-sm overflow-hidden" id="marksheet-print">
+            <style>{printOnlyCss("marksheet-print")}</style>
             {/* Header */}
             <CardHeader className="bg-[#1E2A4A] text-white p-6 text-center space-y-1">
-              <div className="flex items-center justify-center gap-3 mb-2">
-                <BookOpen className="h-8 w-8 text-blue-300" />
-                <div className="text-left">
-                  <p className="text-xl font-bold">{settings.appName}</p>
-                  <p className="text-xs text-blue-200">{settings.address}</p>
+              {/* Logo centred (it already carries the name); address underneath */}
+              <div className="flex flex-col items-center gap-2 mb-2">
+                {/* Logo has dark text on transparent, so it sits on a white chip */}
+                <div className="bg-white rounded-md px-3 py-1.5">
+                  <img src="/Logo-bcc.webp" alt={settings.appName} className="h-12 w-auto object-contain" />
                 </div>
+                <p className="text-xs text-blue-200">{settings.address}</p>
               </div>
               <div className="border-t border-blue-700 pt-3">
                 <p className="text-sm font-semibold text-blue-100">ACADEMIC MARKSHEET</p>
@@ -182,7 +174,6 @@ export default function MarksheetPage() {
                     <TableHead className="text-right">Max Marks</TableHead>
                     <TableHead className="text-right">Pass Marks</TableHead>
                     <TableHead className="text-right">Marks Obtained</TableHead>
-                    <TableHead className="text-center">Grade</TableHead>
                     <TableHead className="text-center">Result</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -193,13 +184,6 @@ export default function MarksheetPage() {
                     <TableCell className="text-right">{selectedExam.passMarks}</TableCell>
                     <TableCell className="text-right font-bold text-[#1E2A4A]">
                       {markRecord.status === "Absent" ? "—" : markRecord.marksObtained}
-                    </TableCell>
-                    <TableCell className="text-center">
-                      {markRecord.grade ? (
-                        <Badge className={`text-xs ${GRADE_COLORS[markRecord.grade] ?? ""}`}>
-                          {markRecord.grade}
-                        </Badge>
-                      ) : <span className="text-muted-foreground">—</span>}
                     </TableCell>
                     <TableCell className="text-center">
                       {markRecord.status === "Absent" ? (
@@ -227,14 +211,6 @@ export default function MarksheetPage() {
                     <div className="flex justify-between text-sm">
                       <span className="text-muted-foreground">Percentage</span>
                       <span className="font-bold text-[#1E2A4A]">{pct}%</span>
-                    </div>
-                  )}
-                  {markRecord.grade && (
-                    <div className="flex justify-between text-sm border-t pt-2">
-                      <span className="font-semibold">Overall Grade</span>
-                      <Badge className={`text-sm px-3 ${GRADE_COLORS[markRecord.grade] ?? ""}`}>
-                        {markRecord.grade}
-                      </Badge>
                     </div>
                   )}
                 </div>

@@ -42,6 +42,9 @@ const COLLECTION_MODULE: Record<string, string> = {
   timetable:         "Timetable",
   users:             "Users",
   branches:          "Settings",
+  settings:          "Settings",
+  studyMaterials:    "Study Materials",
+  standardTimetables: "Timetable",
 };
 
 export function moduleFromCollection(col: string): string {

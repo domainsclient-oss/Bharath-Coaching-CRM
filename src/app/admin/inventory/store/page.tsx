@@ -14,7 +14,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
-import { ITEM_CATEGORIES, CATEGORY_COLORS } from "@/data/inventoryData";
+import { categoryColor } from "@/hooks/useInventoryCategories";
 import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 
@@ -178,7 +178,7 @@ export default function ItemStorePage() {
               const availPct  = c.total > 0 ? (c.available / c.total) * 100 : 0;
               const issuedPct = c.total > 0 ? (c.issued    / c.total) * 100 : 0;
               const barWidth  = (c.total / maxTotal) * 100;
-              const colorClass = CATEGORY_COLORS[c.cat as keyof typeof CATEGORY_COLORS] ?? "bg-slate-100 text-slate-700";
+              const colorClass = categoryColor(c.cat);
               return (
                 <div key={c.cat} className="flex items-center gap-4">
                   <div className="w-32 flex-shrink-0">
@@ -243,7 +243,7 @@ export default function ItemStorePage() {
                     <TableRow key={item.id} className="hover:bg-slate-50/50">
                       <TableCell>
                         <p className="font-semibold text-sm text-[#1E2A4A]">{item.name}</p>
-                        <Badge className={`text-[10px] ${CATEGORY_COLORS[item.category as keyof typeof CATEGORY_COLORS] ?? "bg-slate-100 text-slate-700"}`}>{item.category}</Badge>
+                        <Badge className={`text-[10px] ${categoryColor(item.category)}`}>{item.category}</Badge>
                       </TableCell>
                       <TableCell className="text-center">
                         <span className={`font-bold ${(item.availableStock ?? 0) === 0 ? "text-red-600" : "text-amber-600"}`}>
@@ -342,7 +342,7 @@ export default function ItemStorePage() {
                   <TableCell colSpan={7} className="h-32 text-center text-muted-foreground">
                     <div className="flex flex-col items-center gap-2">
                       <Package className="h-8 w-8 opacity-20" />
-                      <p>No inventory items found for {currentBranch}.</p>
+                      <p>No inventory items found.</p>
                       <p className="text-xs">Add items using the &quot;Add Item&quot; button above.</p>
                     </div>
                   </TableCell>
@@ -361,7 +361,7 @@ export default function ItemStorePage() {
                       </div>
                     </TableCell>
                     <TableCell>
-                      <Badge className={`text-[10px] ${CATEGORY_COLORS[item.category as keyof typeof CATEGORY_COLORS] ?? "bg-slate-100 text-slate-700"}`}>
+                      <Badge className={`text-[10px] ${categoryColor(item.category)}`}>
                         {item.category}
                       </Badge>
                     </TableCell>

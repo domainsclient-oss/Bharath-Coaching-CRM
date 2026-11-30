@@ -27,12 +27,34 @@ export function classNumberOf(name?: string): string {
   return match ? String(Number(match[0])) : "";
 }
 
+/** Shown as the board of a class that is taught to every board together. */
+export const ALL_BOARDS = "All Boards";
+
+/** Classes 1–5 are one batch whatever the board (CBSE, Samacheer, …). Accepts "3" or "Class 3". */
+export function isCommonBoardClass(classNumber?: string): boolean {
+  const grade = Number(classNumberOf(classNumber));
+  return grade >= 1 && grade <= 5;
+}
+
+/**
+ * The board a class is actually taught under: "All Boards" for classes 1–5,
+ * otherwise the board itself. Use it wherever records are grouped or matched
+ * by class + board, so old entries saved with a specific board still line up.
+ */
+export const teachingBoard = (classNumber?: string, board?: string): string =>
+  isCommonBoardClass(classNumber) ? ALL_BOARDS : board ?? "";
+
 export interface BatchFields {
   name?: string;
   classNumber?: string;
   board?: string;
   mode?: string;
+  /** Optional batch of the class ("1" | "2" | "3"); absent = the class isn't split. */
+  batchNo?: string;
 }
+
+/** Batch numbers a class record can have (Classes & Subjects). */
+export const BATCH_NUMBERS = ["1", "2", "3"] as const;
 
 /** Grade of a batch, falling back to its name for records made before classNumber existed. */
 export const batchClassNumber = (b: BatchFields) => b.classNumber || classNumberOf(b.name);
@@ -40,12 +62,12 @@ export const batchClassNumber = (b: BatchFields) => b.classNumber || classNumber
 /** "Class 10 - CBSE - Offline" — the label to show wherever a batch is listed. */
 export function batchLabel(b: BatchFields): string {
   const n = batchClassNumber(b);
-  return [n ? classLabel(n) : b.name, b.board, b.mode].filter(Boolean).join(" - ");
+  return [n ? classLabel(n) : b.name, b.board, b.mode, b.batchNo ? `Batch ${b.batchNo}` : ""].filter(Boolean).join(" - ");
 }
 
 /** Identity of a batch, for spotting duplicates. Case-insensitive. */
-export const batchKey = (classNumber: string, board: string, mode: string) =>
-  `${classNumber}|${board}|${mode}`.toLowerCase();
+export const batchKey = (classNumber: string, board: string, mode: string, batchNo = "") =>
+  `${classNumber}|${board}|${mode}|${batchNo}`.toLowerCase();
 
 /**
  * Subjects offered per class band. Every subject dropdown for a student reads

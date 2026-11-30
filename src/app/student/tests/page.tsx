@@ -52,7 +52,8 @@ const MyTestsPage = () => {
                     branchId
                       ? queryDocuments<OnlineExam>("onlineExams", [{ field: "branchId", operator: "==", value: branchId }])
                       : Promise.resolve([]),
-                    queryDocuments<Attempt>("testAttempts", [{ field: "studentId", operator: "==", value: studentId }]),
+                    // Submitted (marked) results — what makes a test "Completed".
+                    queryDocuments<Attempt>("testResults", [{ field: "studentId", operator: "==", value: studentId }]),
                 ]);
 
                 // Drafts are not visible to students, and the class is matched on
@@ -178,7 +179,7 @@ const MyTestsPage = () => {
             ) : unlinked ? (
                 <Card><CardContent className="pt-6">
                     <p className="text-muted-foreground">
-                        Your login is not linked to a student record yet. Please contact your branch office.
+                        Your login is not linked to a student record yet. Please contact the academy office.
                     </p>
                 </CardContent></Card>
             ) : (

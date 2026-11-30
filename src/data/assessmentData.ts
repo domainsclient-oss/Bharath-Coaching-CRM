@@ -27,9 +27,15 @@ export interface OnlineExam {
   instructions?: string;
   questionIds: string[];
   totalMarks: number;
-  status: "Draft" | "Published" | "Completed";
+  /** Saved as Draft / Published; "Live" and "Completed" are shown from the clock (lib/onlineExam examStatus). */
+  status: "Draft" | "Published" | "Live" | "Completed";
   assignedToClass: string;
   branchId: string;
+  /** Uploaded question paper (see lib/onlineExam hasQuestionPaper) */
+  paperFileName?: string;
+  paperMime?: string;
+  paperSize?: string;
+  paperChunkCount?: number;
 }
 
 export interface ExamResult {

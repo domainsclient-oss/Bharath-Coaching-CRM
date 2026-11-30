@@ -11,13 +11,16 @@ import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { TablePager, usePaged } from "@/components/ui/table-pager";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { toast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
-import { batchYear, UNKNOWN_BATCH } from "@/lib/alumni";
+import { alumniDate, batchYear, isAlumni, UNKNOWN_BATCH } from "@/lib/alumni";
+import { BackToReports } from "@/components/reports/back-to-reports";
+import { PeriodFilter, usePeriod } from "@/components/reports/period-filter";
 
 interface Student {
   id: string;
@@ -30,6 +33,7 @@ interface Student {
   status: string;
   admissionDate?: string;
   discontinuedDate?: string;
+  completedDate?: string;
   branchId: string;
 }
 
@@ -53,7 +57,11 @@ export default function AlumniReportPage() {
   const { currentBranch } = useBranch();
   const { data: allStudents, loading } = useFirestoreCollection<Student>("students", currentBranch);
 
-  const alumni = useMemo(() => allStudents.filter(s => s.status === "Discontinued" || s.status === "Alumni"), [allStudents]);
+  const allAlumni = useMemo(() => allStudents.filter(isAlumni), [allStudents]);
+  // Year + Month filter on the pass-out date (completed, else discontinued, else admission — as batchYear does).
+  const passOut = (a: Student) => alumniDate(a) || a.admissionDate;
+  const period = usePeriod(useMemo(() => allAlumni.map(passOut), [allAlumni]));
+  const alumni = useMemo(() => allAlumni.filter(a => period.match(passOut(a))), [allAlumni, period]);
 
   const [search,  setSearch]  = useState("");
   const [classF,  setClassF]  = useState("All");
@@ -81,7 +89,6 @@ export default function AlumniReportPage() {
     total:     alumni.length,
     class12:   alumni.filter(a => a.class === "12").length,
     batches:   batchSummary.length,
-    withEmail: alumni.filter(a => a.email).length,
   }), [alumni, batchSummary]);
 
   const handleExport = () => {
@@ -92,15 +99,19 @@ export default function AlumniReportPage() {
     const csv = [headers, ...rows].map(r => r.join(",")).join("\n");
     const blob = new Blob([csv], { type: "text/csv" });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement("a"); a.href = url; a.download = "alumni-report.csv"; a.click();
+    const a = document.createElement("a"); a.href = url; a.download = `alumni-report-${period.fileTag}.csv`; a.click();
     URL.revokeObjectURL(url);
     toast({ title: "Report Exported", description: `${filtered.length} records exported.` });
   };
+
+  // Long tables are paged (export, if any, still includes every row).
+  const pageRows = usePaged(filtered);
 
   return (
     <div className="flex flex-col min-h-screen bg-[#F5F7FA]">
       <SharedHeader title="Alumni Report" />
       <main className="p-4 md:p-6 lg:p-8 space-y-6 animate-in fade-in duration-500">
+        <BackToReports />
         <div className="flex items-center text-xs text-muted-foreground gap-2">
           <Link href="/admin" className="hover:text-[#0D7C8F]">Dashboard</Link>
           <ChevronRight className="h-3 w-3" />
@@ -109,12 +120,11 @@ export default function AlumniReportPage() {
           <span className="font-medium text-foreground">Alumni</span>
         </div>
 
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
           {[
             { label: "Total Alumni",  value: kpi.total,     color: "text-[#1E2A4A]", bg: "bg-blue-100",  icon: GraduationCap },
             { label: "Class 12",      value: kpi.class12,   color: "text-teal-600",  bg: "bg-teal-100",  icon: Users         },
             { label: "Batch Years",   value: kpi.batches,   color: "text-purple-600",bg: "bg-purple-100",icon: GraduationCap },
-            { label: "With Email",    value: kpi.withEmail, color: "text-green-600", bg: "bg-green-100", icon: Users         },
           ].map(c => {
             const Icon = c.icon;
             return (
@@ -176,6 +186,7 @@ export default function AlumniReportPage() {
                 <SelectTrigger className="w-32 h-8 text-xs"><SelectValue /></SelectTrigger>
                 <SelectContent>{batches.map(y => <SelectItem key={y} value={y}>{y === "All" ? "All Batches" : `Batch ${y}`}</SelectItem>)}</SelectContent>
               </Select>
+              <PeriodFilter period={period} />
               <Button size="sm" className="h-8 bg-[#1E2A4A] hover:bg-[#0D7C8F] gap-1.5"
                 onClick={handleExport} disabled={loading || filtered.length === 0}>
                 <Download className="h-3.5 w-3.5" /> Export
@@ -204,9 +215,9 @@ export default function AlumniReportPage() {
                 ))
               ) : filtered.length === 0 ? (
                 <TableRow><TableCell colSpan={8} className="h-20 text-center text-muted-foreground">No alumni found.</TableCell></TableRow>
-              ) : filtered.map((a, i) => (
+              ) : pageRows.items.map((a, i) => (
                 <TableRow key={a.id} className="hover:bg-slate-50/50">
-                  <TableCell className="text-xs text-muted-foreground">{i + 1}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground">{pageRows.start + i + 1}</TableCell>
                   <TableCell>
                     <div className="flex items-center gap-2">
                       <Avatar className="h-7 w-7">
@@ -225,6 +236,7 @@ export default function AlumniReportPage() {
               ))}
             </TableBody>
           </Table>
+          <TablePager pager={pageRows} label="alumni" />
         </Card>
       </main>
     </div>

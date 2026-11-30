@@ -14,7 +14,8 @@ import {
 } from "@/components/ui/table";
 import { db } from "@/config/firebase";
 import { toast } from "@/hooks/use-toast";
-import { GradeBadge, MarkListRow, formatDate, subjectGrade } from "./markList";
+import { MarkListRow, formatDate, subjectGrade } from "./markList";
+import { logAuditAuto } from "@/lib/auditLogger";
 
 interface Draft {
   absent: boolean;
@@ -72,6 +73,8 @@ export default function EditMarksDialog({ row, onClose }: { row: MarkListRow; on
         });
       });
       await batch.commit();
+      logAuditAuto("Update", "marks",
+        `Edited marks: "${row.name}" — ${row.exam.name} — ${changed.map(s => `${s.subject} ${drafts[s.id].absent ? "Absent" : `${s.marksObtained}→${Number(drafts[s.id].mark)}`}`).join(", ")}`);
       toast({
         title: "Marks Updated",
         description: `${row.name}'s marks for ${row.exam.name} were saved.`,
@@ -107,14 +110,12 @@ export default function EditMarksDialog({ row, onClose }: { row: MarkListRow; on
                 <TableHead className="text-right">Max / Pass</TableHead>
                 <TableHead className="text-center">Attendance</TableHead>
                 <TableHead className="w-32">Marks Obtained</TableHead>
-                <TableHead className="text-center">Grade</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {subjects.map(s => {
                 const d = drafts[s.id];
                 const error = draftError(d, s.maxMarks);
-                const grade = d.absent || error ? null : subjectGrade(Number(d.mark), s.passMarks, s.maxMarks);
                 return (
                   <TableRow key={s.id}>
                     <TableCell className="font-medium">{s.subject}</TableCell>
@@ -146,7 +147,6 @@ export default function EditMarksDialog({ row, onClose }: { row: MarkListRow; on
                       />
                       {error && <p className="text-[11px] text-red-500 mt-1">{error}</p>}
                     </TableCell>
-                    <TableCell className="text-center"><GradeBadge grade={grade} /></TableCell>
                   </TableRow>
                 );
               })}

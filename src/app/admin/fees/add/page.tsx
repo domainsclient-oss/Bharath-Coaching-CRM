@@ -2,7 +2,8 @@
 "use client";
 
 import { BOARDS } from "@/config/boards";
-import { useState, useMemo } from "react";
+import { ALL_BOARDS, CLASSES, classLabel, classNumberOf, isCommonBoardClass } from "@/config/academics";
+import { useState, useMemo, useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -22,6 +23,8 @@ import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { addDocument } from "@/services/firestoreService";
 import { toast } from "@/hooks/use-toast";
+import { FEE_FOR, feeRecordYear, isCourseFee, newBillNo, nextDueDate, type CourseFeeCheck, type FeeFor } from "@/lib/studentFees";
+import { academicYearOf } from "@/config/academicYear";
 
 interface StudentDoc {
   id: string;
@@ -29,8 +32,10 @@ interface StudentDoc {
   class?: string;
   board?: string;
   subjects?: string[];
+  status?: string;
   branchId: string;
 }
+
 
 interface InstallmentForm {
   amount: string;
@@ -48,6 +53,7 @@ export default function AddFeeRecordPage() {
   const router = useRouter();
   const { currentBranch } = useBranch();
   const { data: students } = useFirestoreCollection<StudentDoc>("students", currentBranch);
+  const { data: feeRecords } = useFirestoreCollection<CourseFeeCheck & { id: string; studentId?: string; totalFee?: number; balance?: number }>("fees", currentBranch);
 
   const [selectedStudentId, setSelectedStudentId] = useState("");
   const [studentName, setStudentName] = useState("");
@@ -56,26 +62,63 @@ export default function AddFeeRecordPage() {
   const [subjects, setSubjects] = useState<string[]>([]);
   const [subjectInput, setSubjectInput] = useState("");
   const [feeType, setFeeType] = useState("Standard");
+  const [feeFor, setFeeFor] = useState<FeeFor | "">("");
+  const [description, setDescription] = useState("");
   const [totalFee, setTotalFee] = useState("");
   const [installments, setInstallments] = useState<InstallmentForm[]>([{ ...EMPTY_INSTALLMENT }]);
   const [saving, setSaving] = useState(false);
 
-  const sortedStudents = useMemo(() =>
-    [...students].sort((a, b) => a.name.localeCompare(b.name)),
-    [students]
-  );
+  /**
+   * The picked student's course fee for this academic year, if one exists —
+   * then "Course Fee" is disabled so it can't be charged twice. A new year
+   * (or a student with no course fee yet) can have one added.
+   */
+  const existingCourseFee = useMemo(() => {
+    if (!selectedStudentId) return null;
+    const st = students.find(x => x.id === selectedStudentId) as (StudentDoc & { academicYear?: string }) | undefined;
+    const year = st?.academicYear || academicYearOf();
+    const rec = feeRecords.find(r => r.studentId === selectedStudentId && isCourseFee(r) && feeRecordYear(r) === year);
+    return rec ? { year, total: rec.totalFee ?? 0, balance: rec.balance ?? 0 } : null;
+  }, [selectedStudentId, students, feeRecords]);
+  // Switching to a student who already has one clears a chosen "Course Fee".
+  useEffect(() => {
+    if (existingCourseFee && feeFor === "Course Fee") setFeeFor("");
+  }, [existingCourseFee, feeFor]);
+
+  // Classes 1–5 are taught to every board together, so their board is fixed.
+  const commonBoard = isCommonBoardClass(studentClass);
+
+  // Pick the class first; the student list then only shows that class
+  // (and that board, once one is chosen for classes 6–12).
+  const classStudents = useMemo(() => {
+    if (!studentClass) return [];
+    return students
+      .filter(s => (!s.status || s.status === "Active") && classNumberOf(s.class) === studentClass)
+      .filter(s => commonBoard || !studentBoard || s.board === studentBoard)
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [students, studentClass, studentBoard, commonBoard]);
+
+  const clearStudent = () => { setSelectedStudentId(""); setStudentName(""); setSubjects([]); };
+
+  const handleClassChange = (cls: string) => {
+    setStudentClass(cls);
+    setStudentBoard(isCommonBoardClass(cls) ? ALL_BOARDS : "");
+    clearStudent();
+  };
+
+  const handleBoardChange = (board: string) => {
+    setStudentBoard(board);
+    // A student already picked from another board no longer fits.
+    const s = students.find(s => s.id === selectedStudentId);
+    if (s && s.board !== board) clearStudent();
+  };
 
   const handleStudentSelect = (id: string) => {
     setSelectedStudentId(id);
-    if (id === "_manual") {
-      setStudentName(""); setStudentClass(""); setStudentBoard(""); setSubjects([]);
-      return;
-    }
     const s = students.find(s => s.id === id);
     if (s) {
       setStudentName(s.name);
-      setStudentClass(s.class ?? "");
-      setStudentBoard(s.board ?? "");
+      if (!commonBoard && s.board) setStudentBoard(s.board);
       setSubjects(s.subjects ?? []);
     }
   };
@@ -101,8 +144,25 @@ export default function AddFeeRecordPage() {
   const balance = total - installmentTotal;
 
   const handleSave = async () => {
-    if (!studentName.trim()) {
-      toast({ title: "Missing Student", description: "Please select or enter a student name.", variant: "destructive" });
+    if (!studentClass) {
+      toast({ title: "Missing Class", description: "Please choose the class first.", variant: "destructive" });
+      return;
+    }
+    // Fees are only for students on the list, so every record links to its student.
+    if (!selectedStudentId || !studentName.trim()) {
+      toast({ title: "Missing Student", description: "Please choose the student from the list.", variant: "destructive" });
+      return;
+    }
+    if (!feeFor) {
+      toast({ title: "Missing Fee For", description: "Choose what this fee is for (Course Fee, Exam Fee …).", variant: "destructive" });
+      return;
+    }
+    if (feeFor === "Course Fee" && existingCourseFee) {
+      toast({ title: "Course fee already added", description: `This student already has a course fee for ${existingCourseFee.year}.`, variant: "destructive" });
+      return;
+    }
+    if (feeFor === "Other" && !description.trim()) {
+      toast({ title: "Missing Description", description: "Describe the fee when choosing Other.", variant: "destructive" });
       return;
     }
     if (!totalFee || total <= 0) {
@@ -116,24 +176,26 @@ export default function AddFeeRecordPage() {
 
     setSaving(true);
     try {
-      const year = new Date().getFullYear();
-      const billNo = `BA-${year}-${Math.floor(1000 + Math.random() * 9000)}`;
-
-      const firstInstallmentDate = installments[0]?.date ?? "";
+      const billNo = newBillNo();
+      // Every installment is kept (amount + date), not just the first date.
+      const schedule = installments.map(i => ({ amount: parseFloat(i.amount) || 0, date: i.date }));
 
       await addDocument("fees", {
         billNo,
-        studentId: selectedStudentId && selectedStudentId !== "_manual" ? selectedStudentId : "",
+        installments: schedule,
+        studentId: selectedStudentId,
         studentName: studentName.trim(),
         class: studentClass,
         board: studentBoard,
         subjects,
         feeType,
+        feeFor,
+        description: description.trim(),
         totalFee: total,
         amountPaid: 0,
         balance: total,
         status: "Unpaid",
-        dueDate: firstInstallmentDate,
+        dueDate: nextDueDate(schedule, 0) || (schedule[0]?.date ?? ""),
         paymentDate: null,
         mode: null,
         branchId: currentBranch,
@@ -180,49 +242,59 @@ export default function AddFeeRecordPage() {
                 </h3>
               </div>
 
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label>Class *</Label>
+                  <Select value={studentClass} onValueChange={handleClassChange}>
+                    <SelectTrigger><SelectValue placeholder="Select class" /></SelectTrigger>
+                    <SelectContent>
+                      {CLASSES.map(c => <SelectItem key={c} value={c}>{classLabel(c)}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-2">
+                  <Label>Board</Label>
+                  {commonBoard ? (
+                    <div className="flex h-10 items-center rounded-md border bg-slate-50 px-3 text-sm font-medium text-[#1E2A4A]">{ALL_BOARDS}</div>
+                  ) : (
+                    <Select value={studentBoard} onValueChange={handleBoardChange} disabled={!studentClass}>
+                      <SelectTrigger><SelectValue placeholder={studentClass ? "All boards" : "Select class first"} /></SelectTrigger>
+                      <SelectContent>
+                        {BOARDS.map(b => (
+                          <SelectItem key={b} value={b}>{b}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
+                </div>
+              </div>
+
               <div className="space-y-2">
-                <Label>Select Student</Label>
-                <Select value={selectedStudentId} onValueChange={handleStudentSelect}>
+                <Label>Student *</Label>
+                <Select value={selectedStudentId} onValueChange={handleStudentSelect} disabled={!studentClass}>
                   <SelectTrigger>
-                    <SelectValue placeholder="Choose from existing students..." />
+                    <SelectValue placeholder={
+                      !studentClass ? "Select class first"
+                        : classStudents.length === 0 ? "No students in this class"
+                        : `Choose student (${classStudents.length})`
+                    } />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="_manual">— Enter manually —</SelectItem>
-                    {sortedStudents.map(s => (
+                    {classStudents.map(s => (
                       <SelectItem key={s.id} value={s.id}>
-                        {s.name}{s.class ? ` · Class ${s.class}` : ""}
+                        {s.name}{!commonBoard && !studentBoard && s.board ? ` · ${s.board}` : ""}
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
               </div>
 
-              <div className="space-y-2">
-                <Label>Student Name *</Label>
-                <Input
-                  placeholder="Full name"
-                  value={studentName}
-                  onChange={e => setStudentName(e.target.value)}
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label>Class</Label>
-                  <Input autoCapitalize="off" placeholder="e.g. 10" value={studentClass} onChange={e => setStudentClass(e.target.value)} />
-                </div>
-                <div className="space-y-2">
-                  <Label>Board</Label>
-                  <Select value={studentBoard} onValueChange={setStudentBoard}>
-                    <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
-                    <SelectContent>
-                      {BOARDS.map(b => (
-                        <SelectItem key={b} value={b}>{b}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
+              {studentClass && classStudents.length === 0 && (
+                <p className="text-xs text-amber-700">
+                  No students in this class. Add the student first from{" "}
+                  <Link href="/admin/students/add" className="font-semibold underline">Add Student</Link>, then add the fee here.
+                </p>
+              )}
 
               <div className="space-y-2">
                 <Label>Subjects</Label>
@@ -259,6 +331,42 @@ export default function AddFeeRecordPage() {
                     ))}
                   </SelectContent>
                 </Select>
+              </div>
+
+              {/* What this charge is, so several records for one student can be told apart */}
+              <div className="space-y-2">
+                <Label>Fee For *</Label>
+                <Select value={feeFor} onValueChange={v => setFeeFor(v as FeeFor)}>
+                  <SelectTrigger><SelectValue placeholder="Select what this fee is for" /></SelectTrigger>
+                  <SelectContent>
+                    {FEE_FOR.map(t => {
+                      const locked = t === "Course Fee" && !!existingCourseFee;
+                      return (
+                        <SelectItem key={t} value={t} disabled={locked}>
+                          {t}{locked ? " — already added" : ""}
+                        </SelectItem>
+                      );
+                    })}
+                  </SelectContent>
+                </Select>
+                {existingCourseFee && (
+                  <p className="text-xs text-amber-700">
+                    Course fee for {existingCourseFee.year} is already added
+                    (₹{existingCourseFee.total.toLocaleString("en-IN")}, balance ₹{existingCourseFee.balance.toLocaleString("en-IN")}).
+                    Collect it from Collect Fees. Other fee types can still be added here.
+                  </p>
+                )}
+              </div>
+              <div className="space-y-2">
+                <Label>Description{feeFor === "Other" ? " *" : ""}</Label>
+                <Input
+                  value={description}
+                  onChange={e => setDescription(e.target.value)}
+                  maxLength={80}
+                  placeholder={feeFor === "Exam Fee" ? "e.g. Board exam fee – March 2027"
+                    : feeFor === "Study Material" ? "e.g. Physics book set"
+                    : "Short note shown on Collect Fees and the receipt"}
+                />
               </div>
             </CardContent>
           </Card>

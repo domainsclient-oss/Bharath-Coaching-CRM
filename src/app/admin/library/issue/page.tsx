@@ -26,6 +26,7 @@ import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { addDocument, updateDocument } from "@/services/firestoreService";
 import { toast } from "@/hooks/use-toast";
+import { calcFine, liveIssue } from "@/lib/library";
 
 type IssueStatus = "Issued" | "Returned" | "Overdue";
 
@@ -67,12 +68,6 @@ function calcDueDate(issueDate: string, days = 14): string {
   return d.toISOString().split("T")[0];
 }
 
-function calcFine(dueDate: string, returnDate: string): number {
-  const due = new Date(dueDate);
-  const ret = new Date(returnDate);
-  if (ret <= due) return 0;
-  return Math.ceil((ret.getTime() - due.getTime()) / (1000 * 60 * 60 * 24)) * 5;
-}
 
 const EMPTY_FORM = {
   bookId: "", memberId: "", memberName: "", memberType: "Student" as "Student" | "Staff",
@@ -82,7 +77,9 @@ const EMPTY_FORM = {
 export default function BookIssuePage() {
   const { currentBranch } = useBranch();
 
-  const { data: issues, loading: issuesLoading } = useFirestoreCollection<BookIssue>("bookIssues", currentBranch);
+  const { data: rawIssues, loading: issuesLoading } = useFirestoreCollection<BookIssue>("bookIssues", currentBranch);
+  // "Overdue" isn't saved — it comes from the due date (lib/library).
+  const issues = useMemo(() => rawIssues.map(i => liveIssue(i)), [rawIssues]);
   const { data: books,  loading: booksLoading  } = useFirestoreCollection<Book>("books", currentBranch);
 
   const loading = issuesLoading || booksLoading;
@@ -98,10 +95,11 @@ export default function BookIssuePage() {
 
   const kpi = useMemo(() => ({
     total:    issues.length,
-    issued:   issues.filter(i => i.status === "Issued").length,
+    // Every book still out — overdue ones are issued too (just past their due date).
+    issued:   issues.filter(i => i.status !== "Returned").length,
     overdue:  issues.filter(i => i.status === "Overdue").length,
     returned: issues.filter(i => i.status === "Returned").length,
-    fines:    issues.reduce((s, i) => s + (i.fineAmount ?? 0), 0),
+    fines:    issues.reduce((s, i) => s + i.fineSoFar, 0),
   }), [issues]);
 
   const filtered = useMemo(() =>

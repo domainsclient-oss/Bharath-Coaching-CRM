@@ -10,13 +10,15 @@ import {
   ArrowLeft,
   User,
   Phone,
-  Mail,
   BookOpen,
   Calendar,
   X,
-  Plus,
 } from "lucide-react";
 import { SharedHeader } from "@/components/layout/shared-header";
+import { LEAD_FORM_SOURCES, REFERRAL_SOURCES, sourceLabel } from "@/lib/leadSource";
+import { MODES } from "@/config/academics";
+import { useClassSubjects } from "@/hooks/use-class-subjects";
+import { localDateKey } from "@/lib/workLogs";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -33,6 +35,7 @@ import { Badge } from "@/components/ui/badge";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { toast } from "@/hooks/use-toast";
 import { useAuth } from "@/lib/auth-context";
+import { DEFAULT_TIME, syncAutoFollowUp, toDateKey } from "@/lib/followUps";
 import { useBranch } from "@/context/BranchContext";
 import { addDocument, updateDocument, getDocument } from "@/services/firestoreService";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
@@ -42,28 +45,24 @@ interface ClassDoc { id: string; name: string; branchId: string; }
 import { Skeleton } from "@/components/ui/skeleton";
 import { PhoneInput } from "@/components/ui/phone-input";
 
-const SOURCES: LeadSource[] = [
-  "Walk-in", "Phone Call", "WhatsApp Enquiry", "Social Media",
-  "Student Referral", "School Reference", "Banner / Sunpack",
-  "Pamphlet", "Google (SEO)", "Website", "Old Students",
-];
+/** Where the follow-up stands. */
 
 const EMPTY_FORM = {
   name: "",
-  age: "",
   classInterested: "",
   board: "CBSE",
-  parentName: "",
+  school: "",
   phone: "",
   whatsapp: "",
-  email: "",
-  source: "" as LeadSource | "",
+  source: "" as LeadSource | string,
   referredBy: "",
   subjects: [] as string[],
-  mode: "Either" as "Online" | "Offline" | "Either",
-  assignedTo: "",
+  /** Offline / Online / One to One ("Either" on older leads) */
+  mode: "Offline" as string,
+  enquiryDate: "",
   followUpDate: "",
-  notes: "",
+  followUpTime: DEFAULT_TIME,
+  followUpNote: "",
 };
 
 export default function AddEnquiryPage() {
@@ -71,8 +70,11 @@ export default function AddEnquiryPage() {
   const searchParams = useSearchParams();
   const editId = searchParams.get("edit");
   const isEdit = !!editId;
+  // "Create Lead" from a Phone Log row: the call's details come in the URL, and
+  // the call is linked to the new lead once it is saved.
+  const fromCallId = isEdit ? null : searchParams.get("fromCall");
 
-  useAuth();
+  const { user } = useAuth();
   const { currentBranch } = useBranch();
   const { data: classesData } = useFirestoreCollection<ClassDoc>("classes", currentBranch);
   const classOptions = useMemo(() => {
@@ -89,8 +91,17 @@ export default function AddEnquiryPage() {
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [loadingEdit, setLoadingEdit] = useState(isEdit);
-  const [subjectInput, setSubjectInput] = useState("");
-  const [formData, setFormData] = useState(EMPTY_FORM);
+  const [formData, setFormData] = useState(() => {
+    const base = { ...EMPTY_FORM, enquiryDate: localDateKey() };
+    if (!fromCallId) return base;
+    return {
+      ...base,
+      name:            searchParams.get("name") ?? "",
+      phone:           (searchParams.get("phone") ?? "").replace(/\D/g, "").slice(-10),
+      classInterested: searchParams.get("class") ?? "",
+      board:           searchParams.get("board") || base.board,
+    };
+  });
 
   // Pre-fill form if editing
   useEffect(() => {
@@ -101,34 +112,46 @@ export default function AddEnquiryPage() {
         if (doc) {
           setFormData({
             name:            doc.name ?? "",
-            age:             String(doc.age ?? ""),
             classInterested: doc.classInterested ?? "",
             board:           doc.board ?? "CBSE",
-            parentName:      doc.parentName ?? "",
+            school:          doc.school ?? "",
             phone:           doc.phone ?? "",
             whatsapp:        doc.whatsapp ?? "",
-            email:           doc.email ?? "",
             source:          doc.source ?? "",
             referredBy:      doc.referredBy ?? "",
             subjects:        doc.subjects ?? [],
-            mode:            doc.mode ?? "Either",
-            assignedTo:      doc.assignedTo ?? "",
-            followUpDate:    doc.followUpDate ?? "",
-            notes:           doc.notes ?? "",
+            mode:            doc.mode ?? "",
+            enquiryDate:     doc.enquiryDate || toDateKey(doc.createdAt),
+            followUpDate:    toDateKey(doc.followUpDate),
+            followUpTime:    doc.followUpTime || DEFAULT_TIME,
+            followUpNote:    doc.followUpNote ?? "",
           });
         }
       })
       .finally(() => setLoadingEdit(false));
   }, [editId]);
 
+  // The follow-up date/time on an enquiry becomes a reminder that pops up at that time.
+  const syncReminder = (id: string, enquiryNo?: string) =>
+    syncAutoFollowUp({
+      id, enquiryNo,
+      name: formData.name, phone: formData.phone, branchId: currentBranch ?? "",
+      followUpDate: formData.followUpDate, followUpTime: formData.followUpTime,
+      followUpNote: formData.followUpNote,
+      createdByName: user?.name ?? user?.email ?? "",
+    }).catch(err => console.error("Follow-up reminder not saved:", err));
+
   const updateField = (field: string, value: any) =>
     setFormData((prev) => ({ ...prev, [field]: value }));
 
-  const addSubject = () => {
-    if (subjectInput && !formData.subjects.includes(subjectInput)) {
-      updateField("subjects", [...formData.subjects, subjectInput]);
-      setSubjectInput("");
-    }
+  // Subjects offered for the chosen class (Academics → Subjects, as on Add Student), minus those already added.
+  const { options: classSubjects } = useClassSubjects(formData.classInterested, formData.board);
+  const subjectOptions = useMemo(
+    () => classSubjects.filter(s => !formData.subjects.includes(s)),
+    [classSubjects, formData.subjects],
+  );
+  const addSubject = (sub: string) => {
+    if (sub && !formData.subjects.includes(sub)) updateField("subjects", [...formData.subjects, sub]);
   };
 
   const removeSubject = (sub: string) =>
@@ -137,7 +160,7 @@ export default function AddEnquiryPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (!formData.name || !formData.classInterested || !formData.parentName || !formData.phone || !formData.source) {
+    if (!formData.name || !formData.classInterested || !formData.phone || !formData.source) {
       toast({
         variant: "destructive",
         title: "Missing Fields",
@@ -151,50 +174,54 @@ export default function AddEnquiryPage() {
       if (isEdit && editId) {
         await updateDocument("enquiries", editId, {
           name:            formData.name,
-          age:             Number(formData.age) || 0,
           classInterested: formData.classInterested,
           class:           formData.classInterested,
           board:           formData.board,
-          parentName:      formData.parentName,
+          school:          formData.school,
           phone:           formData.phone,
           whatsapp:        formData.whatsapp || formData.phone,
-          email:           formData.email,
           source:          formData.source,
           referredBy:      formData.referredBy,
           subjects:        formData.subjects,
           mode:            formData.mode,
-          assignedTo:      formData.assignedTo,
+          enquiryDate:     formData.enquiryDate,
           followUpDate:    formData.followUpDate,
-          notes:           formData.notes,
+          followUpTime:    formData.followUpTime,
+          followUpNote:    formData.followUpNote,
         });
-        toast({ title: "Enquiry Updated", description: `${formData.name}'s record has been updated.` });
+        await syncReminder(editId);
+        toast({ title: "Lead Updated", description: `${formData.name}'s record has been updated.` });
       } else {
         const year = new Date().getFullYear();
         const enquiryNo = `ENQ-${year}-${Math.floor(1000 + Math.random() * 9000)}`;
-        await addDocument("enquiries", {
+        const created = await addDocument("enquiries", {
           enquiryNo,
           name:            formData.name,
-          age:             Number(formData.age) || 0,
           classInterested: formData.classInterested,
           class:           formData.classInterested,
           board:           formData.board,
-          parentName:      formData.parentName,
+          school:          formData.school,
           phone:           formData.phone,
           whatsapp:        formData.whatsapp || formData.phone,
-          email:           formData.email,
           source:          formData.source,
           referredBy:      formData.referredBy,
           subjects:        formData.subjects,
           mode:            formData.mode,
-          assignedTo:      formData.assignedTo,
+          enquiryDate:     formData.enquiryDate,
           followUpDate:    formData.followUpDate,
-          notes:           formData.notes,
+          followUpTime:    formData.followUpTime,
+          followUpNote:    formData.followUpNote,
           status:          "New",
           branchId:        currentBranch,
         });
-        toast({ title: "Enquiry Recorded", description: `${formData.name} — Ref: ${formData.classInterested}` });
+        await syncReminder(created.id, enquiryNo);
+        if (fromCallId) {
+          // The lead is saved either way; linking the call is a bonus.
+          await updateDocument("callLogs", fromCallId, { enquiryId: created.id, name: formData.name }).catch(() => {});
+        }
+        toast({ title: "Lead Recorded", description: `${formData.name} — Ref: ${formData.classInterested}` });
       }
-      router.push("/admin/leads");
+      router.push(fromCallId ? "/admin/leads/phone-log" : "/admin/leads");
     } catch (err: any) {
       toast({
         variant: "destructive",
@@ -209,7 +236,7 @@ export default function AddEnquiryPage() {
   if (loadingEdit) {
     return (
       <div className="flex flex-col min-h-screen bg-[#F5F7FA]">
-        <SharedHeader title="Edit Enquiry" />
+        <SharedHeader title="Edit Lead" />
         <main className="p-4 md:p-6 lg:p-8 space-y-4">
           <Skeleton className="h-8 w-48" />
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -223,20 +250,20 @@ export default function AddEnquiryPage() {
 
   return (
     <div className="flex flex-col min-h-screen bg-[#F5F7FA]">
-      <SharedHeader title={isEdit ? "Edit Enquiry" : "New Enquiry"} />
+      <SharedHeader title={isEdit ? "Edit Lead" : "New Lead"} />
 
       <main className="p-4 md:p-6 lg:p-8 space-y-6 animate-in fade-in duration-500">
         <div className="flex flex-col gap-1 mb-2">
           <div className="flex items-center text-xs text-muted-foreground gap-2">
             <Link href="/admin" className="hover:text-[#0D7C8F]">Dashboard</Link>
             <ChevronRight className="h-3 w-3" />
-            <Link href="/admin/leads" className="hover:text-[#0D7C8F]">Enquiry Pipeline</Link>
+            <Link href="/admin/leads" className="hover:text-[#0D7C8F]">Lead Pipeline</Link>
             <ChevronRight className="h-3 w-3" />
-            <span className="font-medium text-foreground">{isEdit ? "Edit Enquiry" : "Add New Enquiry"}</span>
+            <span className="font-medium text-foreground">{isEdit ? "Edit Lead" : "Add New Lead"}</span>
           </div>
           <div className="flex items-center justify-between">
             <h2 className="text-2xl font-bold text-[#1E2A4A]">
-              {isEdit ? `Edit: ${formData.name}` : "Record New Enquiry"}
+              {isEdit ? `Edit: ${formData.name}` : "Record New Lead"}
             </h2>
             <Button variant="outline" size="sm" asChild>
               <Link href="/admin/leads"><ArrowLeft className="mr-2 h-4 w-4" /> Back to Pipeline</Link>
@@ -246,30 +273,25 @@ export default function AddEnquiryPage() {
 
         <form onSubmit={handleSubmit}>
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* LEFT COLUMN */}
+            {/* LEFT — Student Details */}
             <Card className="border-none shadow-sm h-fit">
               <CardContent className="p-6 space-y-6">
                 <div className="border-b pb-2">
                   <h3 className="font-bold text-[#1E2A4A] flex items-center gap-2">
-                    <User className="h-4 w-4 text-[#0D7C8F]" /> Student & Parent Details
+                    <User className="h-4 w-4 text-[#0D7C8F]" /> Student Details
                   </h3>
                 </div>
 
                 <div className="grid gap-4">
                   <div className="space-y-2">
-                    <Label htmlFor="name">Student Full Name *</Label>
-                    <Input id="name" placeholder="Enter student name" value={formData.name}
+                    <Label htmlFor="name">Name *</Label>
+                    <Input id="name" placeholder="Student name" value={formData.name}
                       onChange={(e) => updateField("name", e.target.value)} required />
                   </div>
 
                   <div className="grid grid-cols-2 gap-4">
                     <div className="space-y-2">
-                      <Label htmlFor="age">Age</Label>
-                      <Input id="age" type="number" placeholder="e.g. 15" value={formData.age}
-                        onChange={(e) => updateField("age", e.target.value)} />
-                    </div>
-                    <div className="space-y-2">
-                      <Label>Interested Class *</Label>
+                      <Label>Class *</Label>
                       <Select value={formData.classInterested} onValueChange={(v) => updateField("classInterested", v)}>
                         <SelectTrigger><SelectValue placeholder="Select Class" /></SelectTrigger>
                         <SelectContent>
@@ -282,22 +304,21 @@ export default function AddEnquiryPage() {
                         </SelectContent>
                       </Select>
                     </div>
+                    <div className="space-y-2">
+                      <Label>Board</Label>
+                      <Select value={formData.board} onValueChange={(v) => updateField("board", v)}>
+                        <SelectTrigger><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {BOARDS.map(b => <SelectItem key={b} value={b}>{b}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    </div>
                   </div>
 
                   <div className="space-y-2">
-                    <Label>School Board</Label>
-                    <Select value={formData.board} onValueChange={(v) => updateField("board", v)}>
-                      <SelectTrigger><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        {BOARDS.map(b => <SelectItem key={b} value={b}>{b}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  <div className="space-y-2">
-                    <Label htmlFor="parentName">Parent/Guardian Name *</Label>
-                    <Input id="parentName" placeholder="Enter parent name" value={formData.parentName}
-                      onChange={(e) => updateField("parentName", e.target.value)} required />
+                    <Label htmlFor="school">School Name</Label>
+                    <Input id="school" placeholder="Current school" value={formData.school}
+                      onChange={(e) => updateField("school", e.target.value)} />
                   </div>
 
                   <div className="grid grid-cols-2 gap-4">
@@ -315,73 +336,34 @@ export default function AddEnquiryPage() {
                         onChange={(v) => updateField("whatsapp", v)} />
                     </div>
                   </div>
-                </div>
-              </CardContent>
-            </Card>
 
-            {/* RIGHT COLUMN */}
-            <Card className="border-none shadow-sm h-fit">
-              <CardContent className="p-6 space-y-6">
-                <div className="border-b pb-2">
-                  <h3 className="font-bold text-[#1E2A4A] flex items-center gap-2">
-                    <BookOpen className="h-4 w-4 text-[#0D7C8F]" /> Source & Preferences
-                  </h3>
-                </div>
-
-                <div className="grid gap-4">
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="space-y-2">
-                      <Label>Lead Source *</Label>
-                      <Select value={formData.source} onValueChange={(v) => updateField("source", v)}>
-                        <SelectTrigger><SelectValue placeholder="How they found us" /></SelectTrigger>
-                        <SelectContent>
-                          {SOURCES.map((src) => (
-                            <SelectItem key={src} value={src}>{src}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    {formData.source === "Student Referral" ? (
-                      <div className="space-y-2">
-                        <Label htmlFor="referredBy">Referred By</Label>
-                        <Input id="referredBy" placeholder="Student Name / ID" value={formData.referredBy}
-                          onChange={(e) => updateField("referredBy", e.target.value)} />
-                      </div>
-                    ) : (
-                      <div className="space-y-2">
-                        <Label htmlFor="email">Email Address</Label>
-                        <div className="relative">
-                          <Mail className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
-                          <Input type="email" id="email" className="pl-10" placeholder="Optional" value={formData.email}
-                            onChange={(e) => updateField("email", e.target.value)} />
-                        </div>
+                  {/* Subjects: pick as many as needed from the class's subjects */}
+                  <div className="space-y-2">
+                    <Label>Subjects</Label>
+                    <Select value="" onValueChange={addSubject} disabled={!formData.classInterested}>
+                      <SelectTrigger>
+                        <SelectValue placeholder={!formData.classInterested ? "Select the class first"
+                          : subjectOptions.length ? "Add a subject…" : "All subjects added"} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {subjectOptions.map(sub => <SelectItem key={sub} value={sub}>{sub}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                    {formData.subjects.length > 0 && (
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        {formData.subjects.map((sub) => (
+                          <Badge key={sub} className="bg-[#1E2A4A] gap-1 px-2 py-1">
+                            {sub} <X className="h-3 w-3 cursor-pointer" onClick={() => removeSubject(sub)} />
+                          </Badge>
+                        ))}
                       </div>
                     )}
                   </div>
 
                   <div className="space-y-2">
-                    <Label>Subjects Interested</Label>
-                    <div className="flex gap-2">
-                      <Input placeholder="Type subject & press Enter" value={subjectInput}
-                        onChange={(e) => setSubjectInput(e.target.value)}
-                        onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), addSubject())} />
-                      <Button type="button" variant="secondary" size="icon" onClick={addSubject}>
-                        <Plus className="h-4 w-4" />
-                      </Button>
-                    </div>
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      {formData.subjects.map((sub) => (
-                        <Badge key={sub} className="bg-[#1E2A4A] gap-1 px-2 py-1">
-                          {sub} <X className="h-3 w-3 cursor-pointer" onClick={() => removeSubject(sub)} />
-                        </Badge>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="space-y-2">
                     <Label>Preferred Mode</Label>
-                    <RadioGroup value={formData.mode} onValueChange={(v) => updateField("mode", v)} className="flex gap-6 pt-1">
-                      {["Offline", "Online", "Either"].map((m) => (
+                    <RadioGroup value={formData.mode} onValueChange={(v) => updateField("mode", v)} className="flex flex-wrap gap-6 pt-1">
+                      {MODES.map((m) => (
                         <div key={m} className="flex items-center space-x-2">
                           <RadioGroupItem value={m} id={`m-${m}`} />
                           <Label htmlFor={`m-${m}`} className="cursor-pointer">{m}</Label>
@@ -392,25 +374,78 @@ export default function AddEnquiryPage() {
 
                   <div className="grid grid-cols-2 gap-4">
                     <div className="space-y-2">
-                      <Label>Follow-up Date</Label>
+                      <Label>Lead Date</Label>
+                      <div className="relative">
+                        <Calendar className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+                        <Input type="date" className="pl-10" value={formData.enquiryDate}
+                          onChange={(e) => updateField("enquiryDate", e.target.value)} />
+                      </div>
+                    </div>
+                    <div className="space-y-2">
+                      <Label>Next Follow-up Date</Label>
                       <div className="relative">
                         <Calendar className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
                         <Input type="date" className="pl-10" value={formData.followUpDate}
                           onChange={(e) => updateField("followUpDate", e.target.value)} />
                       </div>
                     </div>
-                    <div className="space-y-2">
-                      <Label>Assign To</Label>
-                      <Input placeholder="Staff name" value={formData.assignedTo}
-                        onChange={(e) => updateField("assignedTo", e.target.value)} />
-                    </div>
                   </div>
 
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* RIGHT — Source */}
+            <Card className="border-none shadow-sm h-fit">
+              <CardContent className="p-6 space-y-6">
+                <div className="border-b pb-2">
+                  <h3 className="font-bold text-[#1E2A4A] flex items-center gap-2">
+                    <BookOpen className="h-4 w-4 text-[#0D7C8F]" /> Source
+                  </h3>
+                </div>
+
+                <div className="grid gap-4">
                   <div className="space-y-2">
-                    <Label htmlFor="notes">Notes / Observations</Label>
-                    <Textarea id="notes" placeholder="Add any additional context..." className="h-24"
-                      value={formData.notes} onChange={(e) => updateField("notes", e.target.value)} />
+                    <Label>Lead Source *</Label>
+                    <Select value={formData.source} onValueChange={(v) => updateField("source", v)}>
+                      <SelectTrigger><SelectValue placeholder="How they found us" /></SelectTrigger>
+                      <SelectContent>
+                        {LEAD_FORM_SOURCES.map((src) => (
+                          <SelectItem key={src} value={src}>{sourceLabel(src)}</SelectItem>
+                        ))}
+                        {/* An older lead keeps a source that is no longer offered */}
+                        {formData.source && !(LEAD_FORM_SOURCES as readonly string[]).includes(formData.source) && (
+                          <SelectItem value={formData.source}>{sourceLabel(formData.source)}</SelectItem>
+                        )}
+                      </SelectContent>
+                    </Select>
                   </div>
+
+                  {REFERRAL_SOURCES.includes(formData.source) && (
+                    <div className="space-y-2">
+                      <Label htmlFor="referredBy">Referred By</Label>
+                      <Input id="referredBy" placeholder="Name of the student / teacher who referred" value={formData.referredBy}
+                        onChange={(e) => updateField("referredBy", e.target.value)} />
+                    </div>
+                  )}
+
+                  {formData.followUpDate && (
+                    <>
+                      <div className="space-y-2">
+                        <Label>Follow-up Time</Label>
+                        <Input type="time" value={formData.followUpTime}
+                          onChange={(e) => updateField("followUpTime", e.target.value)} />
+                      </div>
+                      <div className="space-y-2">
+                        <Label>Follow-up Reminder Note</Label>
+                        <Textarea rows={2} value={formData.followUpNote}
+                          placeholder="What to do at the follow-up, e.g. Call parent to confirm demo class"
+                          onChange={(e) => updateField("followUpNote", e.target.value)} />
+                        <p className="text-[11px] text-muted-foreground">A reminder pops up in the CRM at the follow-up date and time.</p>
+                      </div>
+                    </>
+                  )}
+
                 </div>
               </CardContent>
             </Card>
@@ -421,7 +456,7 @@ export default function AddEnquiryPage() {
             <Button type="submit" className="bg-[#0D7C8F] px-8 gap-2" disabled={isSubmitting}>
               {isSubmitting
                 ? (isEdit ? "Updating..." : "Saving...")
-                : <><Save className="h-4 w-4" /> {isEdit ? "Update Enquiry" : "Save Enquiry"}</>
+                : <><Save className="h-4 w-4" /> {isEdit ? "Update Lead" : "Save Lead"}</>
               }
             </Button>
           </div>

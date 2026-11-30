@@ -95,12 +95,12 @@ export default function StudentAttendancePage() {
     <div className="space-y-6 p-4 md:p-6 lg:p-8">
       <div>
         <h1 className="text-2xl font-bold text-[#1E2A4A]">My Attendance</h1>
-        <p className="text-muted-foreground">Every day your branch has marked for you.</p>
+        <p className="text-muted-foreground">Every day the academy has marked for you.</p>
       </div>
 
       {unlinked && (
         <div className="bg-amber-50 border border-amber-200 text-amber-800 text-sm p-4 rounded-xl">
-          Your login is not linked to a student record yet. Please contact your branch office.
+          Your login is not linked to a student record yet. Please contact the academy office.
         </div>
       )}
 

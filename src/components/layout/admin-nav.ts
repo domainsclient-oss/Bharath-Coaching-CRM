@@ -5,8 +5,9 @@
  */
 
 import type { ComponentType } from 'react';
+import { STUDENT_DELETE_ENABLED } from '@/config/studentBin';
 import {
-  Banknote, BarChart3, BookMarked, BookOpen, Building2, ClipboardList, FlaskConical, Globe, GraduationCap, IndianRupee, LayoutDashboard, Library, Megaphone, MessageSquare, Package, PenLine, Settings, UserCog, Users, Video
+  Banknote, BarChart3, BookMarked, BookOpen, Building2, ClipboardList, FlaskConical, Globe, GraduationCap, IndianRupee, LayoutDashboard, Library, Megaphone, MessageSquare, Package, PenLine, Settings, Trash2, UserCog, Users, Video
 } from 'lucide-react';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -54,10 +55,7 @@ export const navSections: NavSection[] = [
     roles: ['super_admin', 'admin', 'teacher'],
     items: [
       { href: '/admin/students', label: 'All Students' },
-      { href: '/admin/students/add', label: 'Add Student', roles: ['super_admin', 'admin'] },
-      { href: '/admin/students/application', label: 'Application Form', roles: ['super_admin', 'admin'] },
-      { href: '/admin/students/online', label: 'Online Admissions', roles: ['super_admin', 'admin'] },
-      { href: '/admin/students/offline', label: 'Students Detail', roles: ['super_admin', 'admin'] },
+      { href: '/admin/students/application', label: 'View Application', roles: ['super_admin', 'admin'] },
       { href: '/admin/students/discontinued', label: 'Discontinued', roles: ['super_admin', 'admin'] },
     ],
   },
@@ -66,14 +64,11 @@ export const navSections: NavSection[] = [
     icon: BookOpen,
     roles: ['super_admin', 'admin', 'teacher'],
     items: [
-      { href: '/admin/academics/classes', label: 'Classes', roles: ['super_admin', 'admin'] },
+      { href: '/admin/academics/classes', label: 'Classes & Subjects', roles: ['super_admin', 'admin'] },
       { href: '/admin/academics/teachers', label: 'Assign Class Teachers', roles: ['super_admin', 'admin'] },
-      { href: '/admin/academics/subjects', label: 'Subjects', roles: ['super_admin', 'admin'] },
       { href: '/admin/academics/class-timetable', label: 'Class Timetable' },
       { href: '/admin/academics/teacher-timetable', label: 'Teacher Timetable' },
-      { href: '/admin/academics/exam-schedule', label: 'Exam Schedule', roles: ['super_admin', 'admin', 'teacher'] },
       { href: '/admin/academics/monthly-report', label: 'Monthly Report', roles: ['super_admin', 'admin', 'teacher'] },
-      { href: '/admin/examination/marksheet', label: 'Print Mark Sheet', roles: ['super_admin', 'admin'] },
     ],
   },
   {
@@ -82,7 +77,7 @@ export const navSections: NavSection[] = [
     roles: ['super_admin', 'admin', 'teacher'],
     items: [
       { href: '/admin/attendance/students', label: 'Student Attendance' },
-      { href: '/admin/attendance/staff', label: 'Staff Attendance', roles: ['super_admin', 'admin'] },
+      // Staff Attendance lives under Human Resource (one menu entry for one page).
     ],
   },
   {
@@ -96,8 +91,6 @@ export const navSections: NavSection[] = [
       { href: '/admin/online-classes', label: 'Live Classes' },
       { href: '/admin/online-classes/attendance', label: 'Students Attendance' },
       { href: '/admin/online-classes/timetable', label: 'Online Timetable' },
-      { href: '/admin/online-classes/live-classes', label: 'G Meet Classes' },
-      { href: '/admin/online-classes/meeting-link', label: 'Live Meeting Link' },
     ],
   },
   {
@@ -105,30 +98,18 @@ export const navSections: NavSection[] = [
     icon: Building2,
     roles: ['super_admin', 'admin'],
     items: [
-      { href: '/admin/leads', label: 'Enquiry Pipeline' },
-      { href: '/admin/leads/add', label: 'Add Enquiry' },
+      { href: '/admin/leads', label: 'Lead Pipeline' },
       { href: '/admin/leads/phone-log', label: 'Phone Call Log' },
-      { href: '/admin/leads/reminders', label: 'Enquiry Reminder' },
-      { href: '/admin/leads/website-enquiry', label: 'Website Enquiry' },
+      { href: '/admin/leads/reminders', label: 'Lead Reminder' },
+      { href: '/admin/leads/website-enquiry', label: 'Website Leads' },
       { href: '/admin/leads/report', label: 'Detailed Report' },
     ],
   },
   {
-    label: 'Lead Sources',
-    icon: Megaphone,
+    label: null,
     roles: ['super_admin', 'admin'],
     items: [
-      { href: '/admin/leads/sources/walk-in', label: 'Walk In' },
-      { href: '/admin/leads/sources/phone-call', label: 'Phone Call' },
-      { href: '/admin/leads/sources/whatsapp', label: 'WhatsApp Enquiry' },
-      { href: '/admin/leads/sources/social-media', label: 'Social Media' },
-      { href: '/admin/leads/sources/student-referral', label: 'Students Referral' },
-      { href: '/admin/leads/sources/school-reference', label: 'School Reference' },
-      { href: '/admin/leads/sources/banner-sunpack', label: 'Banner / Sunpack' },
-      { href: '/admin/leads/sources/pamphlet', label: 'Pamphlet' },
-      { href: '/admin/leads/sources/google-seo', label: 'Google (SEO)' },
-      { href: '/admin/leads/sources/website', label: 'Website' },
-      { href: '/admin/leads/sources/old-students', label: 'Old Students' },
+      { href: '/admin/leads/sources', icon: Megaphone, label: 'Lead Sources' },
     ],
   },
   {
@@ -136,17 +117,11 @@ export const navSections: NavSection[] = [
     icon: IndianRupee,
     roles: ['super_admin', 'admin'],
     items: [
-      { href: '/admin/fees/add', label: 'Add Fee Record' },
       { href: '/admin/fees/collect', label: 'Collect Fees' },
-      { href: '/admin/fees/collected', label: 'Collected Fees' },
-      { href: '/admin/fees/balance', label: 'Balance / Due Fees' },
-      { href: '/admin/fees/search', label: 'Search Fees' },
       { href: '/admin/fees/reminder', label: 'Fees Reminder' },
-      { href: '/admin/fees/one-to-one', label: 'One to One Fees' },
-      { href: '/admin/fees/discontinued-fees', label: 'Discontinued Fees' },
+      // One-to-One fees and overdue aging are filters on Collect Fees (Fee Type / Overdue).
       { href: '/admin/fees/receipt', label: 'Fees Receipt' },
       { href: '/admin/fees/analytics', label: 'Fees Analytics', roles: ['super_admin'] },
-      { href: '/admin/fees/report', label: 'Report & Export' },
     ],
   },
   {
@@ -157,7 +132,6 @@ export const navSections: NavSection[] = [
       { href: '/admin/examination', label: 'Exam Schedule' },
       { href: '/admin/examination/marks', label: 'Mark Entry' },
       { href: '/admin/examination/student-marks', label: 'Student Mark List' },
-      { href: '/admin/examination/marksheet', label: 'Print Marksheet' },
       { href: '/admin/examination/report', label: 'Report' },
     ],
   },
@@ -176,10 +150,8 @@ export const navSections: NavSection[] = [
     roles: ['super_admin', 'admin'],
     items: [
       { href: '/admin/hr', label: 'Staff Directory' },
-      { href: '/admin/hr/attendance', label: 'Staff Attendance' },
+      { href: '/admin/attendance/staff', label: 'Staff Attendance' },
       { href: '/admin/hr/payroll', label: 'Pay Roll' },
-      { href: '/admin/hr/report/monthly', label: 'Staff Report Monthly' },
-      { href: '/admin/hr/report/yearly', label: 'Staff Year Report' },
     ],
   },
   {
@@ -187,8 +159,7 @@ export const navSections: NavSection[] = [
     icon: GraduationCap,
     roles: ['super_admin', 'admin'],
     items: [
-      { href: '/admin/alumni',          label: 'Old Students Data' },
-      { href: '/admin/alumni/manage',   label: 'Manage Alumni' },
+      { href: '/admin/alumni',          label: 'Alumni Records' },
       { href: '/admin/alumni/whatsapp', label: 'WhatsApp Alumni' },
     ],
   },
@@ -200,7 +171,6 @@ export const navSections: NavSection[] = [
       { href: '/admin/inventory/store',      label: 'Item Store' },
       { href: '/admin/inventory/issue',      label: 'Issue Item' },
       { href: '/admin/inventory/stock',      label: 'Add Item Stock' },
-      { href: '/admin/inventory/add-item',   label: 'Add Item' },
       { href: '/admin/inventory/categories', label: 'Item Category' },
     ],
   },
@@ -214,13 +184,11 @@ export const navSections: NavSection[] = [
     ],
   },
   {
-    label: 'Expenditure',
-    icon: Banknote,
+    // One page: summary, categories and the full searchable list (Search Expenses was merged in).
+    label: null,
     roles: ['super_admin', 'admin'],
     items: [
-      { href: '/admin/expenditure', label: 'Overview' },
-      { href: '/admin/expenditure/add', label: 'Add Expenses' },
-      { href: '/admin/expenditure/search', label: 'Search Expenses' },
+      { href: '/admin/expenditure', icon: Banknote, label: 'Expenditure' },
     ],
   },
   {
@@ -231,7 +199,6 @@ export const navSections: NavSection[] = [
       { href: '/admin/website/uploads', label: 'Upload Content' },
       { href: '/admin/website/gallery', label: 'Gallery' },
       { href: '/admin/website/downloads', label: 'Download Report' },
-      { href: '/admin/website/enquiries', label: 'Enquiry Report' },
       { href: '/admin/website/events', label: 'Events' },
       { href: '/admin/website/news', label: 'News' },
       { href: '/admin/website/banners', label: 'Banner Images' },
@@ -245,6 +212,7 @@ export const navSections: NavSection[] = [
       { href: '/admin/teaching-plans', label: 'Lesson Plans' },
       { href: '/admin/teaching-plans/homework', label: 'Homework' },
       { href: '/admin/teaching-plans/study-materials', label: 'Study Materials' },
+      { href: '/admin/teaching-plans/work-done', label: 'Daily Work Done' },
     ],
   },
   {
@@ -252,34 +220,22 @@ export const navSections: NavSection[] = [
     icon: MessageSquare,
     roles: ['super_admin', 'admin'],
     items: [
-      { href: '/admin/whatsapp', label: 'Broadcast Messages' },
+      { href: '/admin/whatsapp', label: 'Broadcast & Schedule' },
       { href: '/admin/whatsapp/templates', label: 'Message Templates' },
-      { href: '/admin/whatsapp/scheduled', label: 'Scheduled Messages' },
     ],
   },
   {
-    label: 'Reports',
-    icon: BarChart3,
-    roles: ['super_admin', 'admin', 'teacher'],
+    // One entry: the Reports page shows every report as a card.
+    label: null,
     items: [
-      { href: '/admin/reports/students',     label: 'Students Information' },
-      { href: '/admin/reports/finance',      label: 'Finance' },
-      { href: '/admin/reports/attendance',   label: 'Attendance' },
-      { href: '/admin/reports/examination',  label: 'Examinations' },
-      { href: '/admin/reports/online-exams', label: 'Online Examinations' },
-      { href: '/admin/reports/lesson-plans', label: 'Lesson Plans' },
-      { href: '/admin/reports/hr',           label: 'Human Resource' },
-      { href: '/admin/reports/homework',     label: 'Home Work' },
-      { href: '/admin/reports/library',      label: 'Library' },
-      { href: '/admin/reports/inventory',    label: 'Inventory' },
-      { href: '/admin/reports/alumni',       label: 'Alumni' },
-      { href: '/admin/reports/user-log',      label: 'User Log' },
-      { href: '/admin/reports/audit-trail',  label: 'Audit Trial Report' },
+      { href: '/admin/reports', icon: BarChart3, label: 'Reports', roles: ['super_admin', 'admin', 'teacher'] },
     ],
   },
   {
     label: null,
     items: [
+      // Hidden while student delete is switched off (config/studentBin).
+      ...(STUDENT_DELETE_ENABLED ? [{ href: '/admin/students/bin', icon: Trash2, label: 'Bin', roles: ['super_admin', 'admin'] }] : []),
       { href: '/admin/settings', icon: Settings, label: 'Settings', roles: ['super_admin'] },
     ],
   },
@@ -290,4 +246,105 @@ export const navSections: NavSection[] = [
 export function hasAccess(roles: string[] | undefined, userRole: string) {
   if (!roles) return true;
   return roles.includes(userRole);
+}
+
+// ─── Sidebar grouping ─────────────────────────────────────────────────────────
+// The sidebar shows the modules above inside a few top-level groups. Groups
+// only arrange modules — routes, icons and role gating still come from
+// `navSections`, so global search and the sidebar can't drift apart.
+//
+// A module is referred to by its section label (e.g. 'Fees') or, for a single
+// link without a section label, by the link's label (e.g. 'Dashboard').
+
+export interface NavGroupDef {
+  id: string;
+  label: string;
+  /** Always open, no collapse toggle (used for Overview). */
+  pinned?: boolean;
+  modules: string[];
+}
+
+export const navGroups: NavGroupDef[] = [
+  { id: 'overview', label: 'Overview', pinned: true, modules: ['Dashboard'] },
+  {
+    id: 'students', label: 'Student Management',
+    modules: ['Students Records', 'Attendance', 'Academics', 'Examination', 'Online Assessment', 'Online Classes', 'Alumni'],
+  },
+  { id: 'administration', label: 'Administration', modules: ['Front Office', 'Human Resource', 'Inventory', 'Library'] },
+  { id: 'finance', label: 'Finance & Operations', modules: ['Fees', 'Expenditure', 'Lead Sources'] },
+  { id: 'communication', label: 'Communication & Resources', modules: ['Teaching Plans', 'WhatsApp', 'Website Download Center'] },
+  { id: 'system', label: 'System', modules: ['Reports', 'Bin', 'Settings'] },
+];
+
+/** One sidebar entry: either a direct link (`href`) or a module with sub-pages (`items`). */
+export interface NavModule {
+  key: string;
+  label: string;
+  icon?: ComponentType<{ className?: string }>;
+  href?: string;
+  items: SubNavItem[];
+}
+
+export interface NavGroup {
+  id: string;
+  label: string;
+  pinned: boolean;
+  modules: NavModule[];
+}
+
+/** Every module the role may see, in `navSections` order. */
+function visibleModules(userRole: string): NavModule[] {
+  const out: NavModule[] = [];
+  navSections.forEach(section => {
+    if (!hasAccess(section.roles, userRole)) return;
+    if (section.label === null) {
+      section.items.forEach(item => {
+        if (hasAccess(item.roles, userRole)) out.push({ key: item.label, label: item.label, icon: item.icon, href: item.href, items: [] });
+      });
+      return;
+    }
+    const items = section.items.filter(item => hasAccess(item.roles, userRole));
+    if (items.length) out.push({ key: section.label, label: section.label, icon: section.icon, items });
+  });
+  return out;
+}
+
+/**
+ * The sidebar tree for a role: groups → modules → sub-pages, empty groups
+ * dropped. A module not listed in `navGroups` lands in a trailing "More" group,
+ * so adding a section to `navSections` can never make it unreachable.
+ */
+export function buildNavTree(userRole: string): NavGroup[] {
+  const modules = visibleModules(userRole);
+  const byKey = new Map(modules.map(m => [m.key, m]));
+  const placed = new Set<string>();
+  const groups: NavGroup[] = navGroups.map(g => ({
+    id: g.id,
+    label: g.label,
+    pinned: !!g.pinned,
+    modules: g.modules.flatMap(key => {
+      const m = byKey.get(key);
+      if (!m) return [];
+      placed.add(key);
+      return [m];
+    }),
+  }));
+  const rest = modules.filter(m => !placed.has(m.key));
+  if (rest.length) groups.push({ id: 'more', label: 'More', pinned: false, modules: rest });
+  return groups.filter(g => g.modules.length > 0);
+}
+
+/** Every link in a module (a direct link counts as one). */
+export const moduleHrefs = (m: NavModule): string[] => (m.href ? [m.href] : m.items.map(i => i.href));
+
+/**
+ * The one link that best matches the current page: an exact match, otherwise
+ * the longest link the path sits under (so /admin/students/bin highlights
+ * "Bin", not "All Students").
+ */
+export function findActiveHref(hrefs: string[], pathname: string): string | null {
+  if (hrefs.includes(pathname)) return pathname;
+  return hrefs
+    .filter(h => pathname.startsWith(h + '/'))
+    .sort((a, b) => b.length - a.length)[0] ?? null;
 }

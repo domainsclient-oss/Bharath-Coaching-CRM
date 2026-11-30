@@ -4,7 +4,7 @@ import { useState, useMemo } from "react";
 import Link from "next/link";
 import {
   Plus, Search, ChevronRight, Video, ExternalLink, Trash2, Edit,
-  Calendar, Clock, Copy, RefreshCw, Link as LinkIcon,
+  Calendar, Clock, Copy, RefreshCw, Link as LinkIcon, ClipboardCheck,
 } from "lucide-react";
 import { SharedHeader } from "@/components/layout/shared-header";
 import { Card, CardContent } from "@/components/ui/card";
@@ -327,6 +327,15 @@ export default function OnlineClassesPage() {
                 >
                   <ExternalLink className="h-4 w-4" />
                 </Button>
+                {/* Take attendance (was on the G Meet Classes page) */}
+                <Link href="/admin/online-classes/attendance">
+                  <Button
+                    variant="ghost" size="icon" className="h-8 w-8 text-amber-600 hover:bg-amber-50 hover:text-amber-700"
+                    title="Take Attendance"
+                  >
+                    <ClipboardCheck className="h-4 w-4" />
+                  </Button>
+                </Link>
                 {/* Status is clock-derived — reschedule via Edit, not a manual override. */}
                 {/* Edit */}
                 <Button
@@ -376,50 +385,6 @@ export default function OnlineClassesPage() {
             </Button>
           </div>
         </div>
-
-        {/* Tabs + Table */}
-        <Card className="border-none shadow-sm overflow-hidden">
-          <Tabs defaultValue="All" className="w-full">
-            <div className="bg-white border-b px-4 py-2 flex flex-col md:flex-row md:items-center justify-between gap-4">
-              <TabsList className="bg-transparent p-0 border-b gap-2">
-                {[
-                  { value: "All",       label: `All` },
-                  { value: "Live",      label: `Live Now (${liveCount})`, dot: true },
-                  { value: "Scheduled", label: `Scheduled (${scheduledCount})` },
-                  { value: "Ended",     label: `Ended (${endedCount})` },
-                ].map(t => (
-                  <TabsTrigger key={t.value} value={t.value} className="rounded-none border-b-2 border-transparent data-[state=active]:border-[#0D7C8F] data-[state=active]:bg-transparent data-[state=active]:text-[#0D7C8F] data-[state=active]:shadow-none px-4 pb-2 text-slate-500 font-medium gap-1.5">
-                    {t.dot && <div className="h-2 w-2 rounded-full bg-red-600" />}
-                    {t.label}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full md:w-auto">
-                <Select value={classFilter} onValueChange={setClassFilter}>
-                  <SelectTrigger className="h-9 w-full sm:w-40">
-                    <SelectValue placeholder="All Classes" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {classOptions.map(c => (
-                      <SelectItem key={c} value={c}>{c === "All" ? "All Classes" : c}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <div className="relative w-full md:w-72">
-                  <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-                  <Input autoCapitalize="off" placeholder="Search by topic, subject or faculty..." className="pl-9 h-9" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} />
-                </div>
-              </div>
-            </div>
-            <div className="p-0">
-              {["All","Live","Scheduled","Ended"].map(s => (
-                <TabsContent key={s} value={s} className="mt-0 outline-none">
-                  <SessionTable sessions={filteredByStatus(s)} />
-                </TabsContent>
-              ))}
-            </div>
-          </Tabs>
-        </Card>
 
         {/* Info Cards */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
@@ -471,6 +436,51 @@ export default function OnlineClassesPage() {
             </CardContent>
           </Card>
         </div>
+
+        {/* Tabs + Table */}
+        <Card className="border-none shadow-sm overflow-hidden">
+          <Tabs defaultValue="All" className="w-full">
+            <div className="bg-white border-b px-4 py-2 flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <TabsList className="bg-transparent p-0 border-b gap-2">
+                {[
+                  { value: "All",       label: `All` },
+                  { value: "Live",      label: `Live Now (${liveCount})`, dot: true },
+                  { value: "Scheduled", label: `Scheduled (${scheduledCount})` },
+                  { value: "Ended",     label: `Ended (${endedCount})` },
+                ].map(t => (
+                  <TabsTrigger key={t.value} value={t.value} className="rounded-none border-b-2 border-transparent data-[state=active]:border-[#0D7C8F] data-[state=active]:bg-transparent data-[state=active]:text-[#0D7C8F] data-[state=active]:shadow-none px-4 pb-2 text-slate-500 font-medium gap-1.5">
+                    {t.dot && <div className="h-2 w-2 rounded-full bg-red-600" />}
+                    {t.label}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full md:w-auto">
+                <Select value={classFilter} onValueChange={setClassFilter}>
+                  <SelectTrigger className="h-9 w-full sm:w-40">
+                    <SelectValue placeholder="All Classes" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {classOptions.map(c => (
+                      <SelectItem key={c} value={c}>{c === "All" ? "All Classes" : c}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <div className="relative w-full md:w-72">
+                  <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                  <Input autoCapitalize="off" placeholder="Search by topic, subject or faculty..." className="pl-9 h-9" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} />
+                </div>
+              </div>
+            </div>
+            <div className="p-0">
+              {["All","Live","Scheduled","Ended"].map(s => (
+                <TabsContent key={s} value={s} className="mt-0 outline-none">
+                  <SessionTable sessions={filteredByStatus(s)} />
+                </TabsContent>
+              ))}
+            </div>
+          </Tabs>
+        </Card>
+
       </main>
 
       {/* Add / Edit dialog */}

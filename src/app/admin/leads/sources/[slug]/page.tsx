@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { SharedHeader } from "@/components/layout/shared-header";
+import { sourceLabel } from "@/lib/leadSource";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -24,6 +25,8 @@ import { SOURCE_SLUGS } from "../page";
 import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { cn } from "@/lib/utils";
+import { callAndLog } from "@/lib/callLogs";
+import { useAuth } from "@/lib/auth-context";
 
 interface LeadDoc {
   id: string;
@@ -44,6 +47,7 @@ interface LeadDoc {
 }
 
 const STATUS_COLORS: Record<LeadStatus, string> = {
+  "Discontinued": "bg-red-600 text-white hover:bg-red-600",
   "New": "bg-slate-100 text-slate-700 hover:bg-slate-100",
   "Contacted": "bg-blue-100 text-blue-700 hover:bg-blue-100",
   "Interested": "bg-amber-100 text-amber-700 hover:bg-amber-100",
@@ -64,13 +68,17 @@ const SOURCE_ICONS: Record<string, string> = {
   "Google (SEO)": "🔍",
   "Website": "🌐",
   "Old Students": "🎓",
+  "Meta Ads": "📣",
 };
 
 export default function LeadSourceDetailPage() {
   const { slug } = useParams<{ slug: string }>();
   const { currentBranch } = useBranch();
+  const { user } = useAuth();
+  const callStaff = user?.name ?? user?.email ?? "";
 
   const source = SOURCE_SLUGS[slug];
+  const sourceName = sourceLabel(source);
 
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("All");
@@ -110,7 +118,7 @@ export default function LeadSourceDetailPage() {
 
   return (
     <div className="flex flex-col min-h-screen bg-[#F5F7FA]">
-      <SharedHeader title={source} />
+      <SharedHeader title={sourceName} />
 
       <main className="p-4 md:p-6 lg:p-8 space-y-6 animate-in fade-in duration-500">
         {/* Breadcrumb */}
@@ -121,7 +129,7 @@ export default function LeadSourceDetailPage() {
           <ChevronRight className="h-3 w-3" />
           <Link href="/admin/leads/sources" className="hover:text-[#0D7C8F]">Lead Sources</Link>
           <ChevronRight className="h-3 w-3" />
-          <span className="font-medium text-foreground">{source}</span>
+          <span className="font-medium text-foreground">{sourceName}</span>
         </div>
 
         <div className="flex items-center justify-between flex-wrap gap-3">
@@ -132,13 +140,13 @@ export default function LeadSourceDetailPage() {
               </Button>
             </Link>
             <h2 className="text-2xl font-bold text-[#1E2A4A]">
-              {SOURCE_ICONS[source]} {source}
+              {SOURCE_ICONS[source]} {sourceName}
             </h2>
             <Badge className={`${SOURCE_COLORS[source]} text-sm`}>{allLeads.length} enquiries</Badge>
           </div>
           <Link href="/admin/leads/add">
             <Button className="bg-[#1E2A4A] hover:bg-[#0D7C8F] gap-2">
-              <PlusCircle className="h-4 w-4" /> Add Enquiry
+              <PlusCircle className="h-4 w-4" /> Add Lead
             </Button>
           </Link>
         </div>
@@ -170,7 +178,7 @@ export default function LeadSourceDetailPage() {
                 <Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
                 <Input
                   autoCapitalize="off"
-                  placeholder="Search by name, enquiry no, parent..."
+                  placeholder="Search by name, lead no, parent..."
                   className="pl-10"
                   value={search}
                   onChange={e => setSearch(e.target.value)}
@@ -195,14 +203,14 @@ export default function LeadSourceDetailPage() {
         <Card className="border-none shadow-sm overflow-hidden">
           <CardHeader className="bg-slate-50 border-b py-3 px-6">
             <CardTitle className="text-base">
-              {filtered.length} {filtered.length === 1 ? "Enquiry" : "Enquiries"}
+              {filtered.length} {filtered.length === 1 ? "Lead" : "Leads"}
               {statusFilter !== "All" && <span className="text-muted-foreground font-normal"> · {statusFilter}</span>}
             </CardTitle>
           </CardHeader>
           <Table>
             <TableHeader className="bg-slate-50">
               <TableRow>
-                <TableHead>Enquiry No</TableHead>
+                <TableHead>Lead No</TableHead>
                 <TableHead>Student</TableHead>
                 <TableHead>Class / Board</TableHead>
                 <TableHead>Phone</TableHead>
@@ -249,7 +257,7 @@ export default function LeadSourceDetailPage() {
                       <Button
                         variant="ghost" size="icon" className="h-8 w-8 text-[#0D7C8F] hover:bg-[#0D7C8F] hover:text-white" title="Call"
                         disabled={!lead.phone}
-                        onClick={() => lead.phone && window.open(`tel:${lead.phone}`, "_self")}
+                        onClick={() => lead.phone && callAndLog({ target: { enquiryId: lead.id, name: lead.name }, number: lead.phone, staffName: callStaff, branchId: currentBranch })}
                       >
                         <PhoneCall className="h-3.5 w-3.5" />
                       </Button>
@@ -274,7 +282,7 @@ export default function LeadSourceDetailPage() {
               )) : (
                 <TableRow>
                   <TableCell colSpan={9} className="h-32 text-center text-muted-foreground">
-                    No {source} enquiries found{statusFilter !== "All" ? ` with status "${statusFilter}"` : ""}.
+                    No {sourceName} leads found{statusFilter !== "All" ? ` with status "${statusFilter}"` : ""}.
                   </TableCell>
                 </TableRow>
               )}

@@ -4,8 +4,10 @@ import { useState, useMemo } from "react";
 import Link from "next/link";
 import {
   ChevronRight, Plus, Search, ArrowLeftRight,
-  CheckCircle2, Clock, AlertTriangle, RotateCcw,
+  CheckCircle2, Clock, AlertTriangle, RotateCcw, Hourglass, PackageCheck, CreditCard,
 } from "lucide-react";
+import { chargeItemToStudent, fillAwaitingStock, ISSUE_STATUS } from "@/lib/itemSales";
+import { studentStatus } from "@/lib/studentStatus";
 import { SharedHeader } from "@/components/layout/shared-header";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -34,6 +36,9 @@ interface InventoryItem {
   availableStock: number;
   issuedStock: number;
   totalStock: number;
+  reservedStock?: number;
+  /** Price to students (0 = not sold) */
+  price?: number;
   branchId: string;
 }
 
@@ -48,21 +53,31 @@ interface IssueRecord {
   issueDate: string;
   expectedReturnDate?: string;
   returnDate?: string;
-  status: "Issued" | "Returned" | "Lost";
+  status: "Issued" | "Returned" | "Lost" | "Awaiting Payment" | "Awaiting Stock" | "Cancelled";
+  /** Fee record charging the student for it (lib/itemSales) */
+  feeId?: string;
+  amount?: number;
   issuedBy: string;
   branchId: string;
   remarks?: string;
 }
 
 const STATUS_COLORS: Record<string, string> = {
-  Issued:   "bg-blue-100 text-blue-700",
-  Returned: "bg-green-100 text-green-700",
-  Lost:     "bg-red-100 text-red-700",
+  Issued:             "bg-blue-100 text-blue-700",
+  Returned:           "bg-green-100 text-green-700",
+  Lost:               "bg-red-100 text-red-700",
+  "Awaiting Payment": "bg-amber-100 text-amber-700",
+  "Awaiting Stock":   "bg-orange-100 text-orange-700",
+  Cancelled:          "bg-slate-100 text-slate-500",
 };
+const STATUS_FILTERS = ["Issued", "Awaiting Payment", "Awaiting Stock", "Returned", "Lost", "Cancelled"];
+
+/** Local YYYY-MM-DD */
+const localToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 
 const EMPTY_FORM = {
   itemId: "", issuedTo: "", recipientType: "Student" as IssueRecord["recipientType"],
-  quantity: 1, issueDate: new Date().toISOString().split("T")[0],
+  quantity: 1, issueDate: localToday(), studentId: "",
   expectedReturnDate: "", issuedBy: "Admin", remarks: "",
 };
 
@@ -76,6 +91,14 @@ export default function IssueItemPage() {
 
   const { data: items,   loading: itemsLoading   } = useFirestoreCollection<InventoryItem>("inventoryItems", currentBranch);
   const { data: records, loading: recordsLoading } = useFirestoreCollection<IssueRecord>("issueRecords", currentBranch);
+
+  const { data: allStudents } = useFirestoreCollection<{ id: string; name: string; class?: string; board?: string; subjects?: string[]; feeType?: string; status?: string; rollNo?: string }>("students", currentBranch);
+  const students = useMemo(() => allStudents
+    .filter(s => studentStatus(s.status) === "Active")
+    .sort((a, b) => (a.name ?? "").localeCompare(b.name ?? "")), [allStudents]);
+  // A priced item issued to a student: add its price to their fees (reserved until paid), or hand it over now.
+  const [chargeFee,  setChargeFee]  = useState(true);
+  const [handOverNow, setHandOverNow] = useState(false);
 
   const loading = itemsLoading || recordsLoading;
 
@@ -94,12 +117,41 @@ export default function IssueItemPage() {
   );
 
   const issuedCount   = records.filter(r => r.status === "Issued").length;
+  const awaitingCount = records.filter(r => r.status === ISSUE_STATUS.awaitingPayment || r.status === ISSUE_STATUS.awaitingStock).length;
   const returnedCount = records.filter(r => r.status === "Returned").length;
   const lostCount     = records.filter(r => r.status === "Lost").length;
 
   const handleIssue = async () => {
     if (!form.itemId || !form.issuedTo) {
       toast({ title: "Missing fields", description: "Select an item and recipient.", variant: "destructive" });
+      return;
+    }
+    const price = Number(selectedItem?.price) || 0;
+    const student = form.recipientType === "Student" ? students.find(s => s.id === form.studentId) : undefined;
+    if (form.recipientType === "Student" && price > 0 && chargeFee) {
+      if (!student || !selectedItem) {
+        toast({ title: "Choose the student", description: "Pick the student from the list so the fee goes to them.", variant: "destructive" });
+        return;
+      }
+      setSaving(true);
+      try {
+        const { stock } = await chargeItemToStudent({
+          item: selectedItem, qty: form.quantity, handOverNow, issueDate: form.issueDate, dueDate: form.issueDate,
+          issuedBy: form.issuedBy, remarks: form.remarks,
+          student: { studentId: student.id, studentName: student.name, class: student.class, board: student.board, subjects: student.subjects, feeType: student.feeType, branchId: currentBranch ?? "" },
+        });
+        toast({
+          title: stock === "issued" ? "Item handed over" : "Item reserved",
+          description: `₹${(price * form.quantity).toLocaleString("en-IN")} added to ${student.name}'s fees. `
+            + (stock === "issued" ? "Collect it on Collect Fees." : "Give the item once the fee is fully paid on Collect Fees."),
+        });
+        setForm(EMPTY_FORM); setChargeFee(true); setHandOverNow(false);
+        setIsOpen(false);
+      } catch (err) {
+        toast({ title: "Could not issue", description: err instanceof Error ? err.message : "Please try again.", variant: "destructive" });
+      } finally {
+        setSaving(false);
+      }
       return;
     }
     if (selectedItem && form.quantity > (selectedItem.availableStock ?? 0)) {
@@ -113,6 +165,7 @@ export default function IssueItemPage() {
         itemName: selectedItem?.name ?? "",
         issuedTo: form.issuedTo,
         recipientType: form.recipientType,
+        ...(student ? { recipientId: student.id } : {}),
         quantity: form.quantity,
         issueDate: form.issueDate,
         expectedReturnDate: form.expectedReturnDate || null,
@@ -229,10 +282,52 @@ export default function IssueItemPage() {
 
                 <div className="space-y-1">
                   <Label>Issued To *</Label>
-                  <Input placeholder="Name of student / staff / department"
-                    value={form.issuedTo}
-                    onChange={e => setForm(f => ({ ...f, issuedTo: e.target.value }))} />
+                  {form.recipientType === "Student" ? (
+                    <Select value={form.studentId} onValueChange={v => {
+                      const st = students.find(s => s.id === v);
+                      setForm(f => ({ ...f, studentId: v, issuedTo: st?.name ?? "" }));
+                    }}>
+                      <SelectTrigger><SelectValue placeholder="Select student..." /></SelectTrigger>
+                      <SelectContent>
+                        {students.map(st => (
+                          <SelectItem key={st.id} value={st.id}>{st.name}{st.class ? ` — Class ${st.class}` : ""}{st.rollNo ? ` · ${st.rollNo}` : ""}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  ) : (
+                    <Input placeholder="Name of staff / department"
+                      value={form.issuedTo}
+                      onChange={e => setForm(f => ({ ...f, issuedTo: e.target.value }))} />
+                  )}
                 </div>
+
+                {/* Priced item to a student: add to fees (reserved until paid) */}
+                {form.recipientType === "Student" && (Number(selectedItem?.price) || 0) > 0 && (
+                  <div className="rounded-lg border border-[#0D7C8F]/30 bg-teal-50/40 p-3 space-y-2 text-sm">
+                    <label className="flex items-start gap-2 cursor-pointer">
+                      <input type="checkbox" className="mt-0.5 accent-[#0D7C8F]" checked={chargeFee} onChange={e => setChargeFee(e.target.checked)} />
+                      <span>
+                        Add <strong>₹{((Number(selectedItem?.price) || 0) * (form.quantity || 1)).toLocaleString("en-IN")}</strong> to the student&apos;s fees
+                        <span className="block text-[11px] text-muted-foreground">
+                          ₹{(Number(selectedItem?.price) || 0).toLocaleString("en-IN")} × {form.quantity || 1} · shown on Collect Fees as Study Material
+                        </span>
+                      </span>
+                    </label>
+                    {chargeFee && (
+                      <label className="flex items-start gap-2 cursor-pointer">
+                        <input type="checkbox" className="mt-0.5 accent-[#0D7C8F]" checked={handOverNow} onChange={e => setHandOverNow(e.target.checked)} />
+                        <span>
+                          Hand over now (pay later)
+                          <span className="block text-[11px] text-muted-foreground">
+                            {handOverNow
+                              ? "The item leaves stock now; the fee stays due."
+                              : "Unticked: the item is reserved (set aside) and given once the fee is fully paid."}
+                          </span>
+                        </span>
+                      </label>
+                    )}
+                  </div>
+                )}
 
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1">
@@ -257,7 +352,9 @@ export default function IssueItemPage() {
               <DialogFooter>
                 <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
                 <Button className="bg-[#0D7C8F] hover:bg-[#1E2A4A]" onClick={handleIssue} disabled={saving}>
-                  {saving ? "Issuing…" : "Issue Item"}
+                  {saving ? "Saving…"
+                    : form.recipientType === "Student" && (Number(selectedItem?.price) || 0) > 0 && chargeFee && !handOverNow
+                      ? "Reserve & Add Fee" : "Issue Item"}
                 </Button>
               </DialogFooter>
             </DialogContent>
@@ -265,9 +362,10 @@ export default function IssueItemPage() {
         </div>
 
         {/* Summary */}
-        <div className="grid grid-cols-3 gap-4">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           {[
             { label: "Currently Issued", value: issuedCount,   icon: Clock,          color: "bg-blue-100 text-blue-600"   },
+            { label: "Awaiting Payment / Stock", value: awaitingCount, icon: Hourglass, color: "bg-amber-100 text-amber-600" },
             { label: "Returned",          value: returnedCount, icon: CheckCircle2,   color: "bg-green-100 text-green-600" },
             { label: "Lost / Missing",    value: lostCount,     icon: AlertTriangle,  color: "bg-red-100 text-red-600"     },
           ].map(({ label, value, icon: Icon, color }) => (
@@ -300,9 +398,7 @@ export default function IssueItemPage() {
               <SelectTrigger className="w-full md:w-44"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="All">All Status</SelectItem>
-                <SelectItem value="Issued">Issued</SelectItem>
-                <SelectItem value="Returned">Returned</SelectItem>
-                <SelectItem value="Lost">Lost</SelectItem>
+                {STATUS_FILTERS.map(st => <SelectItem key={st} value={st}>{st}</SelectItem>)}
               </SelectContent>
             </Select>
           </CardContent>
@@ -358,6 +454,25 @@ export default function IssueItemPage() {
                     </Badge>
                   </TableCell>
                   <TableCell className="text-right">
+                    {r.status === ISSUE_STATUS.awaitingPayment && r.recipientId && (
+                      <Button size="sm" variant="outline" className="h-7 text-xs gap-1" asChild>
+                        <Link href={`/admin/fees/collect?studentId=${r.recipientId}`}><CreditCard className="h-3 w-3" /> Collect fee</Link>
+                      </Button>
+                    )}
+                    {r.status === ISSUE_STATUS.awaitingStock && (
+                      <Button size="sm" variant="outline" className="h-7 text-xs gap-1 border-[#0D7C8F] text-[#0D7C8F]"
+                        title="Stock has arrived: issue it (fee paid) or reserve it (fee not paid yet)"
+                        onClick={async () => {
+                          try {
+                            const res = await fillAwaitingStock(r, localToday());
+                            toast({ title: res === "issued" ? "Item issued" : "Item reserved", description: `${r.itemName} — ${r.issuedTo}` });
+                          } catch (err) {
+                            toast({ title: "Not yet", description: err instanceof Error ? err.message : "Please try again.", variant: "destructive" });
+                          }
+                        }}>
+                        <PackageCheck className="h-3 w-3" /> Stock arrived
+                      </Button>
+                    )}
                     {r.status === "Issued" && (
                       <Button size="sm" variant="outline"
                         className="h-7 text-xs gap-1 text-green-600 border-green-200 hover:bg-green-50 hover:text-green-700 hover:border-green-400"
@@ -370,7 +485,7 @@ export default function IssueItemPage() {
               )) : (
                 <TableRow>
                   <TableCell colSpan={9} className="h-32 text-center text-muted-foreground">
-                    No issue records found{search || statusFilter !== "All" ? " matching your filters" : ` for ${currentBranch}`}.
+                    No issue records found{search || statusFilter !== "All" ? " matching your filters" : ""}.
                   </TableCell>
                 </TableRow>
               )}

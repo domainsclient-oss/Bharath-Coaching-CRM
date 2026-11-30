@@ -9,10 +9,14 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { TablePager, usePaged } from "@/components/ui/table-pager";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { toast } from "@/hooks/use-toast";
+import { StaffYearlyReport } from "@/components/hr/staff-yearly-report";
+import { BackToReports } from "@/components/reports/back-to-reports";
+import { PeriodFilter, usePeriod } from "@/components/reports/period-filter";
 
 interface StaffDoc {
   id: string;
@@ -23,6 +27,8 @@ interface StaffDoc {
   phone?: string;
   email?: string;
   salary?: number;
+  joinDate?: string;
+  createdAt?: unknown;
   branchId: string;
 }
 
@@ -48,16 +54,24 @@ export default function HRReportPage() {
 
   const roles = useMemo(() => ["All", ...Array.from(new Set(staff.map(s => s.role).filter(Boolean))).sort()], [staff]);
 
+  // Year + Month filter on the joining date (falls back to when the record was added).
+  const staffDates = useMemo(() => staff.map(s => s.joinDate || s.createdAt), [staff]);
+  const period = usePeriod(staffDates);
+
   const filtered = useMemo(() =>
     staff.filter(s =>
       (roleF   === "All" || s.role   === roleF)   &&
-      (statusF === "All" || s.status === statusF)
-    ), [staff, roleF, statusF]);
+      (statusF === "All" || s.status === statusF) &&
+      period.match(s.joinDate || s.createdAt)
+    ), [staff, roleF, statusF, period]);
 
   const kpi = useMemo(() => {
     const active     = staff.filter(s => s.status === "Active").length;
     const totalSal   = staff.filter(s => s.status === "Active").reduce((sum, s) => sum + (s.salary ?? 0), 0);
-    const payrollPaid = payroll.filter(p => p.status === "Paid").length;
+    // This month only: payroll has one record per staff member per month (monthYear "YYYY-MM").
+    const d = new Date();
+    const thisMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    const payrollPaid = payroll.filter(p => p.status === "Paid" && (p as { monthYear?: string }).monthYear === thisMonth).length;
     return { total: staff.length, active, totalSal, payrollPaid };
   }, [staff, payroll]);
 
@@ -75,15 +89,19 @@ export default function HRReportPage() {
     const csv = [headers, ...rows].map(r => r.join(",")).join("\n");
     const blob = new Blob([csv], { type: "text/csv" });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement("a"); a.href = url; a.download = "hr-report.csv"; a.click();
+    const a = document.createElement("a"); a.href = url; a.download = `hr-report-${period.fileTag}.csv`; a.click();
     URL.revokeObjectURL(url);
     toast({ title: "Report Exported", description: `${filtered.length} records exported.` });
   };
+
+  // Long tables are paged (export, if any, still includes every row).
+  const pageRows = usePaged(filtered);
 
   return (
     <div className="flex flex-col min-h-screen bg-[#F5F7FA]">
       <SharedHeader title="Human Resource Report" />
       <main className="p-4 md:p-6 lg:p-8 space-y-6 animate-in fade-in duration-500">
+        <BackToReports />
         <div className="flex items-center text-xs text-muted-foreground gap-2">
           <Link href="/admin" className="hover:text-[#0D7C8F]">Dashboard</Link>
           <ChevronRight className="h-3 w-3" />
@@ -98,7 +116,7 @@ export default function HRReportPage() {
             { label: "Total Staff",     value: kpi.total,            color: "text-[#1E2A4A]", bg: "bg-blue-100",  icon: Users       },
             { label: "Active Staff",    value: kpi.active,           color: "text-green-600", bg: "bg-green-100", icon: UserCheck   },
             { label: "Monthly Payroll", value: fmt(kpi.totalSal),    color: "text-pink-600",  bg: "bg-pink-100",  icon: IndianRupee },
-            { label: "Payroll Paid",    value: kpi.payrollPaid,      color: "text-teal-600",  bg: "bg-teal-100",  icon: Briefcase   },
+            { label: "Paid This Month", value: `${kpi.payrollPaid} / ${kpi.active}`,      color: "text-teal-600",  bg: "bg-teal-100",  icon: Briefcase   },
           ].map(c => {
             const Icon = c.icon;
             return (
@@ -154,6 +172,7 @@ export default function HRReportPage() {
                   {["All", "Active", "Inactive"].map(s => <SelectItem key={s} value={s}>{s === "All" ? "All Status" : s}</SelectItem>)}
                 </SelectContent>
               </Select>
+              <PeriodFilter period={period} />
               <Button size="sm" className="h-8 bg-[#1E2A4A] hover:bg-[#0D7C8F] gap-1.5"
                 onClick={handleExport} disabled={loading || filtered.length === 0}>
                 <Download className="h-3.5 w-3.5" /> Export
@@ -181,9 +200,9 @@ export default function HRReportPage() {
                 ))
               ) : filtered.length === 0 ? (
                 <TableRow><TableCell colSpan={7} className="h-20 text-center text-muted-foreground">No records found.</TableCell></TableRow>
-              ) : filtered.map((s, i) => (
+              ) : pageRows.items.map((s, i) => (
                 <TableRow key={s.id} className="hover:bg-slate-50/50">
-                  <TableCell className="text-xs text-muted-foreground">{i + 1}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground">{pageRows.start + i + 1}</TableCell>
                   <TableCell className="font-semibold text-sm text-[#1E2A4A]">{s.name}</TableCell>
                   <TableCell className="text-xs text-muted-foreground">{s.staffId ?? "—"}</TableCell>
                   <TableCell><Badge className="bg-pink-100 text-pink-700 text-[10px]">{s.role}</Badge></TableCell>
@@ -196,7 +215,13 @@ export default function HRReportPage() {
               ))}
             </TableBody>
           </Table>
+          <TablePager pager={pageRows} label="staff" />
         </Card>
+
+        {/* Staff Yearly Report (formerly HR → Staff Year Report) — added below the existing sections */}
+        <div id="yearly" className="border-t pt-6 scroll-mt-4">
+          <StaffYearlyReport />
+        </div>
       </main>
     </div>
   );

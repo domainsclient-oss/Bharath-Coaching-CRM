@@ -28,10 +28,15 @@ import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { addDocument, updateDocument, deleteDocument } from "@/services/firestoreService";
 import { toast } from "@/hooks/use-toast";
+import { CLASSES as ALL_CLASSES } from "@/config/academics";
+import { useClassSubjects } from "@/hooks/use-class-subjects";
+import { TimeField } from "@/components/timetable/time-field";
+import { to12h } from "@/lib/standardTimetable";
 
 const empty: Omit<Exam, "id" | "branchId"> = {
   name: "", class: "", board: "CBSE", subject: "",
-  date: "", startTime: "", endTime: "",
+  // Times are kept as "HH:MM" (24-hour) and chosen / shown with AM · PM.
+  date: "", startTime: "10:00", endTime: "11:00",
   maxMarks: 100, passMarks: 35, examiner: "", status: "Scheduled",
 };
 
@@ -42,6 +47,13 @@ export default function ExamSchedulePage() {
     currentBranch,
     { orderByField: "date", orderByDir: "desc" }
   );
+  // Examiner choices: active staff, teachers first, A–Z.
+  const { data: staffList } = useFirestoreCollection<{ id: string; name: string; role?: string; status?: string }>("staff", currentBranch);
+  const examinerOptions = useMemo(() => [...new Set(staffList
+    .filter(s => (s.status ?? "Active") === "Active" && s.name?.trim())
+    .sort((a, b) => Number((b.role ?? "").toLowerCase() === "teacher") - Number((a.role ?? "").toLowerCase() === "teacher") || a.name.localeCompare(b.name))
+    .map(s => s.name.trim()))], [staffList]);
+  const NO_EXAMINER = "__none__";
 
   const [search, setSearch] = useState("");
   const [classFilter, setClassFilter] = useState("All");
@@ -50,6 +62,10 @@ export default function ExamSchedulePage() {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Exam | null>(null);
   const [form, setForm] = useState({ ...empty });
+  // Subjects from Academics → Subjects for the chosen class + board (all of them until a class is picked).
+  // An exam saved earlier with a typed subject keeps it.
+  const { options: classSubjects, all: allSubjects } = useClassSubjects(form.class, form.board, form.subject ? [form.subject] : []);
+  const examSubjects = form.class ? classSubjects : [...new Set([...allSubjects, ...(form.subject ? [form.subject] : [])])];
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Exam | null>(null);
 
@@ -95,6 +111,10 @@ export default function ExamSchedulePage() {
   const handleSave = async () => {
     if (!form.name || !form.class || !form.subject || !form.date) {
       toast({ title: "Missing fields", description: "Fill in Name, Class, Subject and Date.", variant: "destructive" });
+      return;
+    }
+    if (form.startTime && form.endTime && form.endTime <= form.startTime) {
+      toast({ title: "Check the time", description: "End time must be after the start time.", variant: "destructive" });
       return;
     }
     setSaving(true);
@@ -249,7 +269,7 @@ export default function ExamSchedulePage() {
                   </TableCell>
                   <TableCell>
                     <p className="text-sm font-medium">{exam.date}</p>
-                    <p className="text-xs text-muted-foreground">{exam.startTime} – {exam.endTime}</p>
+                    <p className="text-xs text-muted-foreground">{exam.startTime ? to12h(exam.startTime) : "—"} – {exam.endTime ? to12h(exam.endTime) : "—"}</p>
                   </TableCell>
                   <TableCell className="text-sm">
                     <span className="font-medium">{exam.maxMarks}</span>
@@ -313,7 +333,7 @@ export default function ExamSchedulePage() {
               <Select value={form.class} onValueChange={v => set("class", v)}>
                 <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
                 <SelectContent>
-                  {["8","9","10","11","12"].map(c => <SelectItem key={c} value={c}>Class {c}</SelectItem>)}
+                  {ALL_CLASSES.map(c => <SelectItem key={c} value={c}>Class {c}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>
@@ -328,21 +348,20 @@ export default function ExamSchedulePage() {
             </div>
             <div className="space-y-1.5">
               <Label className="text-xs font-bold uppercase text-muted-foreground">Subject *</Label>
-              <Input placeholder="e.g. Mathematics"
-                value={form.subject} onChange={e => set("subject", e.target.value)} />
+              <Select value={form.subject} onValueChange={v => set("subject", v)}>
+                <SelectTrigger><SelectValue placeholder={form.class ? "Select subject" : "Select subject (or class first)"} /></SelectTrigger>
+                <SelectContent>
+                  {examSubjects.map(sub => <SelectItem key={sub} value={sub}>{sub}</SelectItem>)}
+                  {examSubjects.length === 0 && <SelectItem value="__none" disabled>No subjects — add them in Academics → Subjects</SelectItem>}
+                </SelectContent>
+              </Select>
             </div>
             <div className="space-y-1.5">
               <Label className="text-xs font-bold uppercase text-muted-foreground">Date *</Label>
               <Input type="date" value={form.date} onChange={e => set("date", e.target.value)} />
             </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs font-bold uppercase text-muted-foreground">Start Time</Label>
-              <Input type="time" value={form.startTime} onChange={e => set("startTime", e.target.value)} />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs font-bold uppercase text-muted-foreground">End Time</Label>
-              <Input type="time" value={form.endTime} onChange={e => set("endTime", e.target.value)} />
-            </div>
+            <TimeField id="exam-start" label="Start Time" value={form.startTime} onChange={v => set("startTime", v)} />
+            <TimeField id="exam-end" label="End Time" value={form.endTime} onChange={v => set("endTime", v)} />
             <div className="space-y-1.5">
               <Label className="text-xs font-bold uppercase text-muted-foreground">Max Marks</Label>
               <Input type="number" min={1} value={form.maxMarks}
@@ -355,8 +374,17 @@ export default function ExamSchedulePage() {
             </div>
             <div className="space-y-1.5">
               <Label className="text-xs font-bold uppercase text-muted-foreground">Examiner</Label>
-              <Input placeholder="Teacher name" value={form.examiner}
-                onChange={e => set("examiner", e.target.value)} />
+              {/* Staff from HR → Staff Directory (teachers first); saved by name, as before */}
+              <Select value={form.examiner || NO_EXAMINER} onValueChange={v => set("examiner", v === NO_EXAMINER ? "" : v)}>
+                <SelectTrigger><SelectValue placeholder="Select staff" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NO_EXAMINER}>— Not set —</SelectItem>
+                  {form.examiner && !examinerOptions.includes(form.examiner) && (
+                    <SelectItem value={form.examiner}>{form.examiner}</SelectItem>
+                  )}
+                  {examinerOptions.map(n => <SelectItem key={n} value={n}>{n}</SelectItem>)}
+                </SelectContent>
+              </Select>
             </div>
             <div className="space-y-1.5">
               <Label className="text-xs font-bold uppercase text-muted-foreground">Status</Label>

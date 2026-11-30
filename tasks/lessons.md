@@ -177,3 +177,60 @@ place.
 ## Branch IDs come from Firestore, not branch names
 - Mistake: told the user demo fee records (branchId "Trichy") would show on Fees Receipt; the live branch ID is a Firestore doc ID, so the list was empty.
 - Rule: before claiming data will appear for a branch, check where `currentBranch` comes from (`BranchContext` loads IDs from the `branches` collection). Pages filtering mock data by `branchId` will show nothing in a real deployment.
+
+## Never start a second `next dev` in this repo while the user's is running
+
+**What happened:** To smoke-test new pages I ran `npx next dev -p 9123` (webpack)
+while the user's `npm run dev` (Turbopack, port 9002) was already running. Both
+write to the same `.next/` directory; the webpack server overwrote Turbopack's
+output and the user's server crashed with
+`Cannot find module '../chunks/ssr/[turbopack]_runtime.js'`.
+
+**How to apply:**
+- Check first: `pgrep -af "next dev"`. If the user's server is up, curl *it*
+  (port 9002) instead of starting another.
+- If a separate server is truly needed, give it its own dist dir
+  (`NEXT_DIST_DIR`/`distDir`) — never share `.next/` — and use `--turbopack`
+  to match the user's setup.
+- Recovery: stop the dev server, `rm -rf .next`, `npm run dev`.
+
+## Firestore rejects `undefined` field values — strip them before writing
+
+**What happened:** Saving a follow-up reminder showed "Could not save reminder".
+The reminder was built from an enquiry with no `enquiryNo`/`phone`, so the
+payload carried `enquiryNo: undefined`; `setDoc` threw "Unsupported field value:
+undefined". This project does NOT set `ignoreUndefinedProperties`.
+
+**How to apply:**
+- Any payload assembled from optional fields (`doc.x`, `user?.name`, spreads of
+  another record) must drop `undefined` first — see `defined()` in
+  `src/lib/followUps.ts` — or use `?? ""`.
+- Catch blocks must log the error and show `err.message` in the toast; a generic
+  "Could not save" hid the cause.
+- Verify payloads with the real SDK offline: `setDoc` validates synchronously,
+  so a node script against a dummy project reproduces it without credentials.
+
+## Do every part of a short, mixed request — re-read it before replying
+
+**What happened:** The user wrote "in the application center the logo and remove
+blue background for that top just add line". I removed the blue band and added
+lines, but missed "center the logo" — they had to ask again.
+
+**How to apply:**
+- Non-native English requests often pack several asks into one sentence with
+  missing verbs ("center the logo and …"). Split the message into each separate
+  ask and tick every one off before replying.
+- When a word could be a request ("center"), treat it as one rather than as a
+  place name, unless it clearly names a page.
+- In the reply, list each ask with what was done, so a missed part is visible.
+
+## Clearing a selection must clear the state loaded from it
+
+**What happened:** Mark Entry filters cleared the exam from the URL (`examId` → none), but the
+component kept the exam and its student rows in `useState`, so the old student stayed on screen
+under filters that matched no exam ("Choose the exam (0)"). The first fix only changed the URL.
+
+**How to apply:**
+- When a selection (URL param, id prop) can go back to "none", the effect that loads it must
+  reset the derived state too (`setExam(null)`, `setRows([])`) — not just skip loading.
+- Test the "goes back to nothing" path, not only "pick A → pick B".

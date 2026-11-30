@@ -1,16 +1,5 @@
 import { Badge } from "@/components/ui/badge";
 
-export const GRADE_COLORS: Record<string, string> = {
-  "A+": "text-green-700 bg-green-100",
-  "A":  "text-green-600 bg-green-50",
-  "B+": "text-blue-700 bg-blue-100",
-  "B":  "text-blue-600 bg-blue-50",
-  "C+": "text-amber-700 bg-amber-100",
-  "C":  "text-amber-600 bg-amber-50",
-  "D":  "text-orange-600 bg-orange-50",
-  "F":  "text-red-600 bg-red-100",
-};
-
 // Same bands Mark Entry uses when it grades a single subject.
 export function gradeFor(pct: number): string {
   if (pct >= 90) return "A+";
@@ -60,6 +49,8 @@ export interface MarkListRow {
   name: string;
   classNumber: string;
   rollNo: string;
+  /** Student's board (e.g. CBSE); "" when unknown */
+  board: string;
   exam: ExamMarks;
 }
 
@@ -120,7 +111,3 @@ export function ResultBadge({ result }: { result: string }) {
   return <Badge variant="outline" className={`text-xs ${styles[result] ?? ""}`}>{result}</Badge>;
 }
 
-export function GradeBadge({ grade }: { grade: string | null }) {
-  if (!grade) return <span className="text-muted-foreground">—</span>;
-  return <Badge className={`text-xs ${GRADE_COLORS[grade] ?? ""}`}>{grade}</Badge>;
-}

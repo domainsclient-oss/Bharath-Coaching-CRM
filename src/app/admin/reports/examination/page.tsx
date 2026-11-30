@@ -2,17 +2,20 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { ChevronRight, ClipboardList, Download, TrendingUp, Users, Award } from "lucide-react";
+import { ChevronRight, ClipboardList, Download, TrendingUp, Users, Award, XCircle } from "lucide-react";
 import { SharedHeader } from "@/components/layout/shared-header";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { TablePager, usePaged } from "@/components/ui/table-pager";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useBranch } from "@/context/BranchContext";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { toast } from "@/hooks/use-toast";
+import { BackToReports } from "@/components/reports/back-to-reports";
+import { PeriodFilter, usePeriod } from "@/components/reports/period-filter";
 
 interface MarkRecord {
   id: string;
@@ -43,15 +46,17 @@ interface ClassDoc {
   branchId: string;
 }
 
-const GRADE_COLOR: Record<string, string> = {
-  "A+": "bg-green-100 text-green-700",
-  "A":  "bg-teal-100 text-teal-700",
-  "B+": "bg-blue-100 text-blue-700",
-  "B":  "bg-blue-100 text-blue-600",
-  "C+": "bg-amber-100 text-amber-700",
-  "C":  "bg-amber-100 text-amber-600",
-  "D":  "bg-orange-100 text-orange-700",
-  "F":  "bg-red-100 text-red-700",
+/** Pass / Fail / Absent — each mark carries its exam's own pass mark (Mark Entry saves it); 40% only when it is missing. */
+type Result = "Pass" | "Fail" | "Absent";
+function resultOf(r: MarkRecord): Result {
+  if (r.status !== "Present") return "Absent";
+  if (!(r.maxMarks > 0)) return "Fail";
+  return (typeof r.passMarks === "number" ? r.marksObtained >= r.passMarks : r.marksObtained / r.maxMarks >= 0.4) ? "Pass" : "Fail";
+}
+const RESULT_BADGE: Record<Result, string> = {
+  Pass:   "bg-green-100 text-green-700 hover:bg-green-100",
+  Fail:   "bg-red-100 text-red-700 hover:bg-red-100",
+  Absent: "bg-slate-100 text-slate-600 hover:bg-slate-100",
 };
 
 export default function ExaminationReportPage() {
@@ -63,6 +68,11 @@ export default function ExaminationReportPage() {
 
   const [subjectF, setSubjectF] = useState("All");
   const [classF,   setClassF]   = useState("All");
+  const [resultF,  setResultF]  = useState<"All" | Result>("All");
+
+  // Year + Month filter on the exam date.
+  const period = usePeriod(useMemo(() => all.map(r => r.date), [all]));
+  const inPeriod = useMemo(() => all.filter(r => period.match(r.date)), [all, period]);
 
   const subjects = useMemo(() => {
     const fromCollection = allSubjects.map(s => s.name).filter(Boolean);
@@ -85,29 +95,35 @@ export default function ExaminationReportPage() {
     return ["All", ...merged];
   }, [allClasses, all]);
 
-  const filtered = useMemo(() =>
-    all.filter(r => {
+  // Class / subject / period — the cards count this list.
+  const base = useMemo(() =>
+    inPeriod.filter(r => {
       const rClass = (r.class ?? "").trim();
       const rClassNorm = rClass.toLowerCase().startsWith("class ") ? rClass.slice(6).trim() : rClass;
       return (
         (subjectF === "All" || r.subject === subjectF) &&
         (classF   === "All" || rClassNorm === classF)
       );
-    }), [all, subjectF, classF]);
+    }), [inPeriod, subjectF, classF]);
+
+  // …plus the Result filter — the table and the export show this list.
+  const filtered = useMemo(() =>
+    resultF === "All" ? base : base.filter(r => resultOf(r) === resultF), [base, resultF]);
 
   const kpi = useMemo(() => {
-    const present = filtered.filter(r => r.status === "Present");
+    const present = base.filter(r => r.status === "Present");
     const avg     = present.length > 0
       ? Math.round(present.reduce((s, r) => s + (r.marksObtained / r.maxMarks) * 100, 0) / present.length)
       : 0;
-    const passed  = present.filter(r => (r.marksObtained / r.maxMarks) >= 0.4).length;
+    const passed  = present.filter(r => resultOf(r) === "Pass").length;
+    const failed  = present.filter(r => resultOf(r) === "Fail").length;
     const toppers = present.filter(r => (r.marksObtained / r.maxMarks) >= 0.9).length;
-    return { total: filtered.length, avg, passed, toppers };
-  }, [filtered]);
+    return { total: base.length, avg, passed, failed, toppers };
+  }, [base]);
 
   const subjectSummary = useMemo(() => {
     const map: Record<string, { total: number; sumPct: number }> = {};
-    all.filter(r => r.status === "Present").forEach(r => {
+    inPeriod.filter(r => r.status === "Present").forEach(r => {
       if (!map[r.subject]) map[r.subject] = { total: 0, sumPct: 0 };
       map[r.subject].total++;
       map[r.subject].sumPct += (r.marksObtained / r.maxMarks) * 100;
@@ -117,26 +133,30 @@ export default function ExaminationReportPage() {
       avg:     d.total > 0 ? Math.round(d.sumPct / d.total) : 0,
       total:   d.total,
     })).sort((a, b) => b.avg - a.avg);
-  }, [all]);
+  }, [inPeriod]);
 
   const handleExport = () => {
-    const headers = ["#", "Student", "Subject", "Test", "Class", "Date", "Marks", "Max", "%", "Grade", "Status"];
+    const headers = ["#", "Student", "Subject", "Test", "Class", "Date", "Marks", "Max", "%", "Status", "Result"];
     const rows = filtered.map((r, i) => {
       const pct = r.status === "Present" ? Math.round((r.marksObtained / r.maxMarks) * 100) : 0;
-      return [i + 1, `"${r.studentName}"`, r.subject, `"${r.testName}"`, r.class ?? "-", r.date, r.marksObtained, r.maxMarks, `${pct}%`, r.grade ?? "-", r.status];
+      return [i + 1, `"${r.studentName}"`, r.subject, `"${r.testName}"`, r.class ?? "-", r.date, r.marksObtained, r.maxMarks, `${pct}%`, r.status, resultOf(r)];
     });
     const csv = [headers, ...rows].map(r => r.join(",")).join("\n");
     const blob = new Blob([csv], { type: "text/csv" });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement("a"); a.href = url; a.download = "examination-report.csv"; a.click();
+    const a = document.createElement("a"); a.href = url; a.download = `examination-report-${resultF === "All" ? "" : resultF.toLowerCase() + "-"}${period.fileTag}.csv`; a.click();
     URL.revokeObjectURL(url);
     toast({ title: "Report Exported", description: `${filtered.length} records exported.` });
   };
+
+  // Long tables are paged (export, if any, still includes every row).
+  const pageRows = usePaged(filtered);
 
   return (
     <div className="flex flex-col min-h-screen bg-[#F5F7FA]">
       <SharedHeader title="Examinations Report" />
       <main className="p-4 md:p-6 lg:p-8 space-y-6 animate-in fade-in duration-500">
+        <BackToReports />
         <div className="flex items-center text-xs text-muted-foreground gap-2">
           <Link href="/admin" className="hover:text-[#0D7C8F]">Dashboard</Link>
           <ChevronRight className="h-3 w-3" />
@@ -146,16 +166,22 @@ export default function ExaminationReportPage() {
         </div>
 
         {/* KPI */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          {[
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+          {([
             { label: "Total Records",  value: kpi.total,     color: "text-[#1E2A4A]", bg: "bg-blue-100",  icon: ClipboardList },
             { label: "Avg. Score",     value: `${kpi.avg}%`, color: "text-teal-600",  bg: "bg-teal-100",  icon: TrendingUp    },
-            { label: "Passed",         value: kpi.passed,    color: "text-green-600", bg: "bg-green-100", icon: Users         },
+            { label: "Passed",         value: kpi.passed,    color: "text-green-600", bg: "bg-green-100", icon: Users,   result: "Pass" },
+            { label: "Failed",         value: kpi.failed,    color: "text-red-600",   bg: "bg-red-100",   icon: XCircle, result: "Fail" },
             { label: "Toppers (≥90%)", value: kpi.toppers,   color: "text-amber-600", bg: "bg-amber-100", icon: Award         },
-          ].map(c => {
+          ] as { label: string; value: string | number; color: string; bg: string; icon: typeof Users; result?: Result }[]).map(c => {
             const Icon = c.icon;
+            const res = c.result;
+            const active = !!res && resultF === res;
             return (
-              <Card key={c.label} className="border-none shadow-sm">
+              <Card key={c.label}
+                className={`border-none shadow-sm${res ? " cursor-pointer transition-shadow hover:shadow-md" : ""}${active ? " ring-2 ring-[#0D7C8F]" : ""}`}
+                onClick={res ? () => setResultF(active ? "All" : res) : undefined}
+                title={res ? (active ? "Show all records" : `Show only ${c.label.toLowerCase()} records`) : undefined}>
                 <CardContent className="p-4 flex items-center gap-3">
                   <div className={`h-10 w-10 rounded-full ${c.bg} flex items-center justify-center flex-shrink-0`}>
                     <Icon className={`h-5 w-5 ${c.color}`} />
@@ -203,7 +229,7 @@ export default function ExaminationReportPage() {
         <Card className="border-none shadow-sm overflow-hidden">
           <CardHeader className="border-b py-3 px-6 flex flex-row items-center justify-between">
             <CardTitle className="text-sm font-bold text-[#1E2A4A]">Mark Records — {filtered.length}</CardTitle>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <Select value={classF} onValueChange={setClassF}>
                 <SelectTrigger className="w-32 h-8 text-xs"><SelectValue /></SelectTrigger>
                 <SelectContent>{classes.map(c => <SelectItem key={c} value={c}>{c === "All" ? "All Classes" : `Class ${c}`}</SelectItem>)}</SelectContent>
@@ -212,6 +238,16 @@ export default function ExaminationReportPage() {
                 <SelectTrigger className="w-40 h-8 text-xs"><SelectValue /></SelectTrigger>
                 <SelectContent>{subjects.map(s => <SelectItem key={s} value={s}>{s === "All" ? "All Subjects" : s}</SelectItem>)}</SelectContent>
               </Select>
+              <Select value={resultF} onValueChange={v => setResultF(v as "All" | Result)}>
+                <SelectTrigger className="w-32 h-8 text-xs"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="All">All Results</SelectItem>
+                  <SelectItem value="Pass">Passed</SelectItem>
+                  <SelectItem value="Fail">Failed</SelectItem>
+                  <SelectItem value="Absent">Absent</SelectItem>
+                </SelectContent>
+              </Select>
+              <PeriodFilter period={period} />
               <Button size="sm" className="h-8 bg-[#1E2A4A] hover:bg-[#0D7C8F] gap-1.5"
                 onClick={handleExport} disabled={loading || filtered.length === 0}>
                 <Download className="h-3.5 w-3.5" /> Export
@@ -227,24 +263,24 @@ export default function ExaminationReportPage() {
                 <TableHead>Test</TableHead>
                 <TableHead>Date</TableHead>
                 <TableHead className="text-center">Marks</TableHead>
-                <TableHead className="text-center">Grade</TableHead>
                 <TableHead className="text-center">%</TableHead>
+                <TableHead className="text-center">Result</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {loading ? (
                 [...Array(5)].map((_, i) => (
                   <TableRow key={i}>
-                    {[...Array(8)].map((__, j) => <TableCell key={j}><Skeleton className="h-4 w-full" /></TableCell>)}
+                    {[...Array(9)].map((__, j) => <TableCell key={j}><Skeleton className="h-4 w-full" /></TableCell>)}
                   </TableRow>
                 ))
               ) : filtered.length === 0 ? (
                 <TableRow><TableCell colSpan={8} className="h-20 text-center text-muted-foreground">No records found.</TableCell></TableRow>
-              ) : filtered.map((r, i) => {
+              ) : pageRows.items.map((r, i) => {
                 const pct = r.status === "Present" ? Math.round((r.marksObtained / r.maxMarks) * 100) : 0;
                 return (
                   <TableRow key={r.id} className="hover:bg-slate-50/50">
-                    <TableCell className="text-xs text-muted-foreground">{i + 1}</TableCell>
+                    <TableCell className="text-xs text-muted-foreground">{pageRows.start + i + 1}</TableCell>
                     <TableCell className="font-semibold text-sm text-[#1E2A4A]">{r.studentName}</TableCell>
                     <TableCell className="text-sm">{r.subject}</TableCell>
                     <TableCell className="text-xs text-muted-foreground">{r.testName}</TableCell>
@@ -254,19 +290,18 @@ export default function ExaminationReportPage() {
                         ? `${r.marksObtained}/${r.maxMarks}`
                         : <Badge className="bg-red-100 text-red-700 text-[10px]">Absent</Badge>}
                     </TableCell>
-                    <TableCell className="text-center">
-                      {r.grade
-                        ? <Badge className={`text-[10px] ${GRADE_COLOR[r.grade] ?? "bg-slate-100 text-slate-700"}`}>{r.grade}</Badge>
-                        : "—"}
-                    </TableCell>
                     <TableCell className="text-center text-sm font-semibold">
                       {r.status === "Present" ? `${pct}%` : "—"}
+                    </TableCell>
+                    <TableCell className="text-center">
+                      <Badge className={`text-[10px] ${RESULT_BADGE[resultOf(r)]}`}>{resultOf(r)}</Badge>
                     </TableCell>
                   </TableRow>
                 );
               })}
             </TableBody>
           </Table>
+          <TablePager pager={pageRows} label="results" />
         </Card>
       </main>
     </div>

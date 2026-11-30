@@ -12,6 +12,7 @@
  */
 
 import { useMemo, useRef, useState } from "react";
+import { studentStatus } from "@/lib/studentStatus";
 import {
   Upload, FileSpreadsheet, AlertTriangle, CheckCircle2, Download, X,
 } from "lucide-react";
@@ -27,6 +28,8 @@ import { parseCSV, normalizeHeader } from "@/lib/parseCSV";
 import { exportToCSV } from "@/lib/exportToCSV";
 import { normalizeClassName } from "@/hooks/useStudentRecord";
 import { addStudentsWithAppNos } from "@/lib/appNumber";
+import { academicYearOf } from "@/config/academicYear";
+import { ensureFeeRecordForStudent } from "@/lib/studentFees";
 import { toast } from "@/hooks/use-toast";
 
 /** A student already on file, enough of one to spot a duplicate. */
@@ -265,8 +268,10 @@ export function ImportStudentsDialog({
         batchPreference: value("batchPreference"),
         feeType: value("feeType"),
         totalFee: Number(totalFeeRaw) || 0,
-        status: value("status") || "Active",
+        status: studentStatus(value("status")),
         admissionDate: value("admissionDate") || today(),
+        // Imported students are current students: they are in this academic year
+        academicYear: academicYearOf(),
         photo: "",
         branchId,
       };
@@ -284,11 +289,23 @@ export function ImportStudentsDialog({
     setImporting(true);
     try {
       // Rows without an App No get the next numbers in sequence, in file order
-      await addStudentsWithAppNos(parsed.ready.map(r => r.data));
+      const created = await addStudentsWithAppNos(parsed.ready.map(r => r.data));
+
+      // Fee records for imported students that carry a total fee, so they show in Collect Fees.
+      let feeFailed = 0;
+      for (let i = 0; i < created.length; i++) {
+        const d = parsed.ready[i].data as Record<string, any>;
+        if (studentStatus(String(d.status ?? "")) !== "Active") continue;
+        await ensureFeeRecordForStudent({
+          id: created[i].id, name: d.name, class: d.class, board: d.board, subjects: d.subjects,
+          feeType: d.feeType, totalFee: d.totalFee, branchId: d.branchId,
+        }).catch(err => { console.error("[import fee record]", err); feeFailed++; });
+      }
 
       toast({
         title: "Import complete",
-        description: `${parsed.ready.length} student(s) added to ${branchId}.`,
+        description: `${parsed.ready.length} student(s) added.` +
+          (feeFailed ? ` ${feeFailed} fee record(s) could not be created — use "Create missing fee records" on Collect Fees.` : ""),
       });
       reset();
       onOpenChange(false);
@@ -327,7 +344,7 @@ export function ImportStudentsDialog({
             <Button variant="outline" className="gap-2" onClick={() => fileInput.current?.click()} disabled={importing}>
               <Upload className="h-4 w-4" /> Choose CSV
             </Button>
-            <Button variant="ghost" className="gap-2 text-[#0D7C8F]" onClick={handleTemplate} disabled={importing}>
+            <Button variant="ghost" className="gap-2 text-[#0D7C8F] hover:bg-[#0D7C8F]/10 hover:text-[#0D7C8F]" onClick={handleTemplate} disabled={importing}>
               <Download className="h-4 w-4" /> Download template
             </Button>
             {fileName && (

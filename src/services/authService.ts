@@ -72,9 +72,9 @@ export const logoutUser = async (): Promise<void> => {
     try {
       const userDoc = await getDoc(doc(db, 'users', currentUser.uid));
       const userData = userDoc.exists() ? userDoc.data() as User : null;
-      logAudit({ user: userData?.name || currentUser.email || 'User', role: userData?.role || 'admin', action: 'Logout', module: 'Auth', details: `${userData?.name || currentUser.email} logged out.`, branchId: userData?.branchId ?? '' });
+      logAudit({ user: userData?.name || currentUser.email || 'User', role: effectiveRole(currentUser.email ?? '', userData?.role), action: 'Logout', module: 'Auth', details: `${userData?.name || currentUser.email} logged out.`, branchId: userData?.branchId ?? '' });
     } catch {
-      logAudit({ user: currentUser.email || 'User', role: 'admin', action: 'Logout', module: 'Auth', details: `${currentUser.email} logged out.` });
+      logAudit({ user: currentUser.email || 'User', role: effectiveRole(currentUser.email ?? '', undefined), action: 'Logout', module: 'Auth', details: `${currentUser.email} logged out.` });
     }
   }
   await signOut(auth);

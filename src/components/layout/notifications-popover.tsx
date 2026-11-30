@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { Bell, CalendarClock, CheckCheck, IndianRupee, Loader2, UserPlus } from "lucide-react";
+import { Bell, BookOpenCheck, CalendarClock, CheckCheck, IndianRupee, Loader2, UserPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -14,6 +14,7 @@ const KIND_ICON = {
   followup: CalendarClock,
   fee: IndianRupee,
   lead: UserPlus,
+  lessonPlan: BookOpenCheck,
 } as const;
 
 const SEVERITY_STYLES = {
@@ -87,7 +88,7 @@ export function NotificationsPopover() {
             <Bell className="mx-auto mb-2 h-8 w-8 text-slate-300" />
             <p className="text-sm font-medium text-[#1E2A4A]">Nothing needs attention</p>
             <p className="mt-1 text-xs text-muted-foreground">
-              Overdue follow-ups, fee dues and new enquiries appear here.
+              Overdue follow-ups, fee dues and new leads appear here.
             </p>
           </div>
         ) : (

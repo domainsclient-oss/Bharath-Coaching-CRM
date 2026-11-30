@@ -99,8 +99,8 @@ export function SharedHeader({ title }: HeaderProps) {
                   </AvatarFallback>
                 </Avatar>
                 <div className="hidden flex-col items-start text-left md:flex">
-                  <span className="text-sm font-medium group-hover:text-white">{user?.name}</span>
-                  <span className="text-xs text-muted-foreground group-hover:text-white/80">{user?.role}</span>
+                  <span className="text-sm font-medium text-[#1E2A4A]">{user?.name}</span>
+                  <span className="text-xs text-muted-foreground">{user?.role}</span>
                 </div>
               </Button>
             </DropdownMenuTrigger>

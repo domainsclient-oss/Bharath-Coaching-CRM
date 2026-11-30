@@ -1,26 +1,28 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Label } from "@/components/ui/label";
+import { classLabel, classNumberOf } from "@/config/academics";
 import Link from "next/link";
-import { ChevronRight, IndianRupee, TrendingDown, TrendingUp, Users, AlertTriangle, Loader2 } from "lucide-react";
+import { ChevronRight, IndianRupee, TrendingDown, TrendingUp, AlertTriangle, Loader2 } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import { AccessDenied } from "@/components/auth/access-denied";
 import { SharedHeader } from "@/components/layout/shared-header";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { useBranch } from "@/context/BranchContext";
 import {
   Bar, BarChart, Pie, PieChart, Cell,
   ResponsiveContainer, XAxis, YAxis, Tooltip, Legend, CartesianGrid,
 } from "recharts";
+import { scopeFees } from "@/lib/feeScope";
 
 interface FeeDoc {
   id: string;
   studentId?: string;
   studentName?: string;
   name?: string;
-  branchId: string;
   totalFee: number;
   amountPaid: number;
   balance: number;
@@ -32,13 +34,34 @@ interface FeeDoc {
 
 interface StudentDoc {
   id: string;
-  branchId: string;
+  name?: string;
+  status?: string;
 }
+
 
 const fmt = (n: number) =>
   n.toLocaleString("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 });
 
 const COLORS = ["#0D7C8F", "#1E2A4A", "#F59E0B", "#10B981", "#EF4444", "#8B5CF6"];
+
+/**
+ * Pie label drawn inside its slice, in white. Slices under 6% are left to the
+ * legend — there is no room for text in them.
+ */
+const RAD = Math.PI / 180;
+function renderSliceLabel({ cx, cy, midAngle, innerRadius, outerRadius, percent }: {
+  cx: number; cy: number; midAngle: number; innerRadius: number; outerRadius: number; percent: number;
+}) {
+  if (percent < 0.06) return null;
+  const r = innerRadius + (outerRadius - innerRadius) / 2;
+  const x = cx + r * Math.cos(-midAngle * RAD);
+  const y = cy + r * Math.sin(-midAngle * RAD);
+  return (
+    <text x={x} y={y} fill="#fff" textAnchor="middle" dominantBaseline="central" fontSize={12} fontWeight={700}>
+      {`${Math.round(percent * 100)}%`}
+    </text>
+  );
+}
 
 function getDateStr(raw: unknown): string {
   if (!raw) return "";
@@ -54,29 +77,88 @@ function localYearMonth() {
   const d = new Date();
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
-  return { year: String(y), yearMonth: `${y}-${m}` };
+  return { year: String(y), month: m };
 }
+
+const MONTHS = Array.from({ length: 12 }, (_, i) => ({
+  value: String(i + 1).padStart(2, "0"),
+  short: new Date(2000, i, 1).toLocaleString("en-IN", { month: "short" }),
+  long: new Date(2000, i, 1).toLocaleString("en-IN", { month: "long" }),
+}));
+const ALL = "all";
 
 export default function FeeAnalyticsPage() {
   const { user } = useAuth();
-  const { branches } = useBranch();
+  const { currentBranch } = useBranch();
 
-  // Fetch all fees and students across all branches (super_admin view)
+  // Loaded exactly as All Students loads them, so this page counts the same
+  // students (old demo records that no page lists are not picked up).
   const { data: allFees, loading } = useFirestoreCollection<FeeDoc>(
     "fees",
-    null,
-    { filterByBranch: false, orderByField: "createdAt", orderByDir: "desc" }
+    currentBranch,
+    { orderByField: "createdAt", orderByDir: "desc" }
   );
   const { data: allStudents } = useFirestoreCollection<StudentDoc>(
     "students",
-    null,
-    { filterByBranch: false, orderByField: "createdAt", orderByDir: "desc" }
+    currentBranch,
+    { orderByField: "createdAt", orderByDir: "desc" }
   );
 
-  const { year, yearMonth } = localYearMonth();
+  // Filters: Year + Month (default: this month) and Class.
+  const now = localYearMonth();
+  const [year, setYear] = useState(now.year);
+  const [month, setMonth] = useState(now.month);        // "01".."12" or ALL (whole year)
+  const [classFilter, setClassFilter] = useState(ALL);  // class number ("10") or ALL
+
+  /**
+   * Which fee records count, by the status of the student they belong to:
+   *   Active                → everything (collected, pending, overdue, charts)
+   *   Discontinued / Alumni → pending balance and overdue only (they may still owe)
+   *   Deleted / not found   → nothing (incl. demo data and unlinked entries)
+   * A record is linked by studentId; one with no link, or whose linked student
+   * was deleted, is matched by the same student name.
+   */
+  const { activeFees, dueFees, breakdown } = useMemo(() => {
+    // Shared with Reports → Finance (lib/feeScope) so both pages count the same records.
+    const { active, due, breakdown: b } = scopeFees(allFees, allStudents);
+    return {
+      activeFees: active,
+      dueFees: due,
+      breakdown: {
+        total: allFees.length,
+        activeStudents: allStudents.filter(s => (s.status ?? "Active") === "Active").length,
+        activeWithFees: new Set(active.map(r => r.sid)).size,
+        ...b,
+      },
+    };
+  }, [allFees, allStudents]);
+
+
+  // Classes that have fee records (Class 1–12 order) for the Class dropdown.
+  const classOptions = useMemo(() => {
+    const set = new Set(dueFees.map(r => classNumberOf(r.studentClass)).filter(Boolean));
+    return [...set].sort((a, b) => (Number(a) || 99) - (Number(b) || 99) || a.localeCompare(b));
+  }, [dueFees]);
+
+  // Years with payments, plus this year, newest first.
+  const yearOptions = useMemo(() => {
+    const set = new Set([now.year]);
+    activeFees.forEach(r => { const y = getDateStr(r.paymentDate).slice(0, 4); if (/^\d{4}$/.test(y)) set.add(y); });
+    return [...set].sort((a, b) => b.localeCompare(a));
+  }, [activeFees, now.year]);
+
+  const inClass = <T extends { studentClass: string }>(r: T) =>
+    classFilter === ALL || classNumberOf(r.studentClass) === classFilter;
+
+  const monthName = MONTHS.find(m => m.value === month)?.long ?? "";
+  const periodLabel = month === ALL ? `Year ${year}` : `${monthName} ${year}`;
+  const classText = classFilter === ALL ? "All Classes" : classLabel(classFilter);
 
   const analytics = useMemo(() => {
+    const allFees = activeFees.filter(inClass);
+    const dueInClass = dueFees.filter(inClass);
     const paid = allFees.filter(r => (r.amountPaid ?? 0) > 0);
+    const periodKey = month === ALL ? year : `${year}-${month}`;
 
     // KPIs
     const totalCollectedYTD = paid
@@ -84,86 +166,53 @@ export default function FeeAnalyticsPage() {
       .reduce((s, r) => s + (r.amountPaid ?? 0), 0);
 
     const collectedThisMonth = paid
-      .filter(r => getDateStr(r.paymentDate).startsWith(yearMonth))
+      .filter(r => getDateStr(r.paymentDate).startsWith(periodKey))
       .reduce((s, r) => s + (r.amountPaid ?? 0), 0);
 
-    const totalOutstanding = allFees.reduce((s, r) => s + (r.balance ?? 0), 0);
+    // Pending and overdue include Discontinued and Alumni students — they may still owe.
+    // A balance is only known as of today, so these follow the Class filter, not the month / year.
+    const totalOutstanding = dueInClass.reduce((s, r) => s + Math.max(0, r.balance ?? 0), 0);
 
-    const today = new Date().toISOString().split("T")[0];
+    // Local date (toISOString is UTC: before 5:30 am in India it was still "yesterday").
+    const d = new Date();
+    const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    // Students (each once) with a balance whose due date has passed.
     const defaulters = new Set(
-      allFees
+      dueInClass
         .filter(r => (r.balance ?? 0) > 0 && r.dueDate && r.dueDate < today)
-        .map(r => r.studentId ?? r.id)
+        .map(r => r.sid)
     ).size;
 
-    // Monthly collection — last 6 months
-    const monthlyCollection = Array.from({ length: 6 }, (_, i) => {
-      const d = new Date();
-      d.setMonth(d.getMonth() - (5 - i));
-      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-      return {
-        month: d.toLocaleString("default", { month: "short" }),
-        key,
-        amount: 0,
-      };
-    });
+    // Monthly collection — Jan to Dec of the chosen year
+    const monthlyCollection = MONTHS.map(m => ({ month: m.short, key: `${year}-${m.value}`, amount: 0 }));
     paid.forEach(r => {
       const pd = getDateStr(r.paymentDate);
       if (!pd) return;
-      const monthKey = pd.slice(0, 7); // "YYYY-MM"
-      const entry = monthlyCollection.find(m => m.key === monthKey);
+      const entry = monthlyCollection.find(m => m.key === pd.slice(0, 7));
       if (entry) entry.amount += r.amountPaid ?? 0;
     });
 
-    // Payment mode breakdown
+    // Payment mode breakdown — for the chosen month (or whole year)
     const modeMap: Record<string, number> = {};
-    paid.forEach(r => {
+    paid.filter(r => getDateStr(r.paymentDate).startsWith(periodKey)).forEach(r => {
       const k = r.mode || "Unknown";
       modeMap[k] = (modeMap[k] ?? 0) + (r.amountPaid ?? 0);
     });
     const paymentModes = Object.entries(modeMap).map(([name, value]) => ({ name, value }));
 
-    // Branch-wise comparison — built only from actual fee records to avoid phantom rows
-    const branchMap: Record<string, { name: string; totalFee: number; collected: number; balance: number }> = {};
-
-    allFees.forEach(r => {
-      const key = r.branchId || "Unknown";
-      if (!branchMap[key]) {
-        // Resolve display name: exact id match → name field, otherwise use the id as-is
-        const branch = branches.find(b => b.id === key);
-        branchMap[key] = { name: branch?.name ?? key, totalFee: 0, collected: 0, balance: 0 };
-      }
-      branchMap[key].totalFee  += r.totalFee   ?? 0;
-      branchMap[key].collected += r.amountPaid  ?? 0;
-      branchMap[key].balance   += r.balance     ?? 0;
-    });
-
-    // Student counts per branch from students collection
-    const studentsByBranch: Record<string, number> = {};
-    allStudents.forEach(s => {
-      const key = s.branchId || "Unknown";
-      studentsByBranch[key] = (studentsByBranch[key] ?? 0) + 1;
-    });
-
-    const branchData = Object.entries(branchMap).map(([id, d]) => ({
-      name: d.name,
-      students: studentsByBranch[id] ?? 0,
-      totalFees: d.totalFee,
-      collected: d.collected,
-      outstanding: d.balance,
-      pct: d.totalFee > 0 ? (d.collected / d.totalFee) * 100 : 0,
-    }));
-
-    return { totalCollectedYTD, collectedThisMonth, totalOutstanding, defaulters, monthlyCollection, paymentModes, branchData };
-  }, [allFees, allStudents, branches, year, yearMonth]);
+    return { totalCollectedYTD, collectedThisMonth, totalOutstanding, defaulters, monthlyCollection, paymentModes };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeFees, dueFees, year, month, classFilter]);
 
   if (user?.role !== "super_admin") return <AccessDenied />;
 
   const kpis = [
-    { label: "Collected (YTD)",        value: fmt(analytics.totalCollectedYTD),    icon: TrendingUp,     iconBg: "bg-green-100",         iconColor: "text-green-600",  valueColor: "text-green-700" },
-    { label: "Collected (This Month)", value: fmt(analytics.collectedThisMonth),   icon: IndianRupee,    iconBg: "bg-[#0D7C8F]/10",      iconColor: "text-[#0D7C8F]",  valueColor: "text-[#0D7C8F]" },
-    { label: "Total Outstanding",      value: fmt(analytics.totalOutstanding),     icon: TrendingDown,   iconBg: "bg-red-100",            iconColor: "text-red-600",    valueColor: "text-red-600" },
-    { label: "Defaulters",             value: String(analytics.defaulters),        icon: AlertTriangle,  iconBg: "bg-amber-100",          iconColor: "text-amber-600",  valueColor: "text-amber-600" },
+    { label: `Collected (Year ${year})`, value: fmt(analytics.totalCollectedYTD),    icon: TrendingUp,     iconBg: "bg-green-100",         iconColor: "text-green-600",  valueColor: "text-green-700" },
+    month === ALL
+      ? { label: `Avg per Month (${year})`, value: fmt(analytics.totalCollectedYTD / 12), icon: IndianRupee, iconBg: "bg-[#0D7C8F]/10", iconColor: "text-[#0D7C8F]", valueColor: "text-[#0D7C8F]" }
+      : { label: `Collected (${monthName} ${year})`, value: fmt(analytics.collectedThisMonth), icon: IndianRupee, iconBg: "bg-[#0D7C8F]/10", iconColor: "text-[#0D7C8F]", valueColor: "text-[#0D7C8F]" },
+    { label: "Total Fees Pending (as of today)", value: fmt(analytics.totalOutstanding),     icon: TrendingDown,   iconBg: "bg-red-100",            iconColor: "text-red-600",    valueColor: "text-red-600" },
+    { label: "Students with Overdue Fees (today)", value: String(analytics.defaulters),        icon: AlertTriangle,  iconBg: "bg-amber-100",          iconColor: "text-amber-600",  valueColor: "text-amber-600" },
   ];
 
   return (
@@ -182,8 +231,55 @@ export default function FeeAnalyticsPage() {
 
         <div>
           <h1 className="text-2xl font-bold text-[#1E2A4A]">Fee Analytics</h1>
-          <p className="text-sm text-muted-foreground mt-0.5">Overview of fee collection across all branches</p>
+          <p className="text-sm text-muted-foreground mt-0.5">
+            Collections from Active students; pending and overdue fees also include Discontinued and Alumni students
+          </p>
         </div>
+
+        {!loading && breakdown.activeWithFees < breakdown.activeStudents && (
+          <p className="text-xs text-muted-foreground bg-slate-100 rounded-md px-3 py-2">
+            {breakdown.activeStudents - breakdown.activeWithFees} Active student(s) have no fee record yet —
+            use <Link href="/admin/fees/collect" className="underline font-semibold">Create missing fee records</Link> on Collect Fees.
+          </p>
+        )}
+
+        {/* Filters */}
+        <Card className="border-none shadow-sm">
+          <CardContent className="p-4 flex flex-wrap items-end gap-4">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-bold uppercase text-muted-foreground">Year</Label>
+              <Select value={year} onValueChange={setYear}>
+                <SelectTrigger className="w-32"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {yearOptions.map(y => <SelectItem key={y} value={y}>{y}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-bold uppercase text-muted-foreground">Month</Label>
+              <Select value={month} onValueChange={setMonth}>
+                <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL}>All Months</SelectItem>
+                  {MONTHS.map(m => <SelectItem key={m.value} value={m.value}>{m.long}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-bold uppercase text-muted-foreground">Class</Label>
+              <Select value={classFilter} onValueChange={setClassFilter}>
+                <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL}>All Classes</SelectItem>
+                  {classOptions.map(c => <SelectItem key={c} value={c}>{classLabel(c)}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <p className="text-xs text-muted-foreground ml-auto">
+              Showing <span className="font-semibold text-[#1E2A4A]">{periodLabel}</span> · <span className="font-semibold text-[#1E2A4A]">{classText}</span>
+            </p>
+          </CardContent>
+        </Card>
 
         {/* KPI cards */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -210,7 +306,7 @@ export default function FeeAnalyticsPage() {
           {/* Bar chart — monthly collection */}
           <Card className="border-none shadow-sm">
             <CardHeader className="pb-2">
-              <CardTitle className="text-base font-semibold text-[#1E2A4A]">Monthly Collection (Last 6 Months)</CardTitle>
+              <CardTitle className="text-base font-semibold text-[#1E2A4A]">Monthly Collection — {year}</CardTitle>
             </CardHeader>
             <CardContent className="pt-2">
               {loading ? (
@@ -219,12 +315,17 @@ export default function FeeAnalyticsPage() {
                 </div>
               ) : (
                 <ResponsiveContainer width="100%" height={280}>
-                  <BarChart data={analytics.monthlyCollection} barSize={36} margin={{ top: 4, right: 16, left: 0, bottom: 0 }}>
+                  <BarChart data={analytics.monthlyCollection} barSize={22} margin={{ top: 4, right: 16, left: 0, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
                     <XAxis dataKey="month" tick={{ fontSize: 12 }} axisLine={false} tickLine={false} />
                     <YAxis tickFormatter={v => `${(v / 1000).toFixed(0)}k`} tick={{ fontSize: 12 }} axisLine={false} tickLine={false} width={40} />
                     <Tooltip formatter={(v: number) => [fmt(v), "Collected"]} contentStyle={{ borderRadius: 8, fontSize: 12 }} />
-                    <Bar dataKey="amount" fill="#0D7C8F" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="amount" fill="#0D7C8F" radius={[4, 4, 0, 0]}>
+                      {/* The chosen month stands out; the rest are lighter. */}
+                      {analytics.monthlyCollection.map(m => (
+                        <Cell key={m.key} fill={month === ALL || m.key === `${year}-${month}` ? "#0D7C8F" : "#9CCFD8"} />
+                      ))}
+                    </Bar>
                   </BarChart>
                 </ResponsiveContainer>
               )}
@@ -234,7 +335,7 @@ export default function FeeAnalyticsPage() {
           {/* Pie chart — payment mode */}
           <Card className="border-none shadow-sm">
             <CardHeader className="pb-2">
-              <CardTitle className="text-base font-semibold text-[#1E2A4A]">Payment Mode Breakdown</CardTitle>
+              <CardTitle className="text-base font-semibold text-[#1E2A4A]">Payment Mode Breakdown — {periodLabel}</CardTitle>
             </CardHeader>
             <CardContent className="pt-2">
               {loading ? (
@@ -243,7 +344,7 @@ export default function FeeAnalyticsPage() {
                 </div>
               ) : analytics.paymentModes.length === 0 ? (
                 <div className="h-[280px] flex items-center justify-center text-sm text-muted-foreground">
-                  No payment data yet
+                  No payments in {periodLabel}{classFilter !== ALL ? ` for ${classText}` : ""}
                 </div>
               ) : (
                 <ResponsiveContainer width="100%" height={280}>
@@ -257,7 +358,8 @@ export default function FeeAnalyticsPage() {
                       outerRadius={95}
                       innerRadius={50}
                       paddingAngle={3}
-                      label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
+                      // Percentage inside its slice (outside labels were cut off at the card's edge).
+                      label={renderSliceLabel}
                       labelLine={false}
                     >
                       {analytics.paymentModes.map((_, i) => (
@@ -265,7 +367,15 @@ export default function FeeAnalyticsPage() {
                       ))}
                     </Pie>
                     <Tooltip formatter={(v: number) => fmt(v)} contentStyle={{ borderRadius: 8, fontSize: 12 }} />
-                    <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 12, paddingTop: 8 }} />
+                    <Legend
+                      iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 12, paddingTop: 8 }}
+                      formatter={(name: string) => {
+                        const total = analytics.paymentModes.reduce((s, m) => s + m.value, 0);
+                        const m = analytics.paymentModes.find(x => x.name === name);
+                        const pct = total && m ? Math.round((m.value / total) * 100) : 0;
+                        return <span className="text-[#1E2A4A]">{name} <span className="font-semibold">{pct}%</span></span>;
+                      }}
+                    />
                   </PieChart>
                 </ResponsiveContainer>
               )}
@@ -273,64 +383,6 @@ export default function FeeAnalyticsPage() {
           </Card>
         </div>
 
-        {/* Branch comparison table */}
-        <Card className="border-none shadow-sm">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-base font-semibold text-[#1E2A4A]">Branch-wise Comparison</CardTitle>
-          </CardHeader>
-          <CardContent className="p-0">
-            {loading ? (
-              <div className="h-32 flex items-center justify-center">
-                <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-              </div>
-            ) : analytics.branchData.length === 0 ? (
-              <div className="h-32 flex items-center justify-center text-sm text-muted-foreground">
-                No branch data available
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow className="bg-slate-50">
-                      <TableHead className="font-semibold text-slate-700 pl-6">Branch</TableHead>
-                      <TableHead className="font-semibold text-slate-700 text-right">Students</TableHead>
-                      <TableHead className="font-semibold text-slate-700 text-right">Total Billed</TableHead>
-                      <TableHead className="font-semibold text-slate-700 text-right">Collected</TableHead>
-                      <TableHead className="font-semibold text-slate-700 text-right">Outstanding</TableHead>
-                      <TableHead className="font-semibold text-slate-700 text-right pr-6">Collection %</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {analytics.branchData.map(b => (
-                      <TableRow key={b.name} className="hover:bg-slate-50 transition-colors">
-                        <TableCell className="font-medium text-[#1E2A4A] pl-6">{b.name}</TableCell>
-                        <TableCell className="text-right">
-                          <span className="inline-flex items-center gap-1">
-                            <Users className="h-3 w-3 text-muted-foreground" />{b.students}
-                          </span>
-                        </TableCell>
-                        <TableCell className="text-right">{fmt(b.totalFees)}</TableCell>
-                        <TableCell className="text-right text-green-700 font-medium">{fmt(b.collected)}</TableCell>
-                        <TableCell className="text-right text-red-600 font-medium">{fmt(b.outstanding)}</TableCell>
-                        <TableCell className="text-right pr-6">
-                          <div className="flex items-center justify-end gap-2">
-                            <div className="h-1.5 w-20 rounded-full bg-slate-200 overflow-hidden">
-                              <div
-                                className="h-full rounded-full bg-[#0D7C8F]"
-                                style={{ width: `${Math.min(b.pct, 100)}%` }}
-                              />
-                            </div>
-                            <span className="text-sm font-medium w-12 text-right">{b.pct.toFixed(1)}%</span>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
-            )}
-          </CardContent>
-        </Card>
       </main>
     </div>
   );
