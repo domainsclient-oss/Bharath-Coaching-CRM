@@ -111,7 +111,24 @@ function ReceiptSlip({ receipt }: { receipt: ReceiptData }) {
       : "border-rose-200 bg-rose-50 text-rose-700";
 
   return (
-    <div className="overflow-hidden bg-white text-slate-800">
+    <div className="receipt-slip-print overflow-hidden bg-white text-slate-800">
+      <style>{`
+        @media print {
+          .receipt-slip-print {
+            width: 100% !important;
+            zoom: 0.78 !important;
+            margin-left: 0 !important;
+            break-inside: avoid-page !important;
+            page-break-inside: avoid !important;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+          }
+          .receipt-page {
+            break-inside: avoid-page !important;
+            page-break-inside: avoid !important;
+          }
+        }
+      `}</style>
       <header className="border-b border-slate-200 bg-white px-5 py-7 text-slate-800 sm:px-8 sm:py-8">
         <div className="flex flex-col items-center text-center">
           <img src="/Logo-bcc.webp" alt={receipt.appName} className="h-32 w-32 object-contain sm:h-36 sm:w-36" />
@@ -686,7 +703,7 @@ export default function FeesReceiptPage() {
                 </div>
 
                 <Card className="border shadow-md" id="receipt-print">
-                  <style>{printBatchIds ? "" : printOnlyCss("receipt-print")}</style>
+                  <style>{printBatchIds ? "" : printOnlyCss("receipt-print", "8mm")}</style>
                   <CardContent className="p-0">
                     <ReceiptSlip receipt={receiptDataOf(selected)} />
                   </CardContent>
@@ -698,7 +715,7 @@ export default function FeesReceiptPage() {
 
         {printBatchIds && (
           <div id="receipt-print-batch" className="hidden print:block">
-            <style>{printOnlyCss("receipt-print-batch")}</style>
+            <style>{printOnlyCss("receipt-print-batch", "8mm")}</style>
             {printBatchRecords.map((record, index) => (
               <Card
                 key={record.id}
