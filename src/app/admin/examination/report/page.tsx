@@ -3,8 +3,9 @@
 import { useState, useMemo } from "react";
 import Link from "next/link";
 import {
-  ChevronRight, BarChart3, Users, CheckCircle2, XCircle,
+  ChevronRight, BarChart3, Users, CheckCircle2, XCircle, Search, X,
 } from "lucide-react";
+import { Input } from "@/components/ui/input";
 import { SharedHeader } from "@/components/layout/shared-header";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -67,6 +68,14 @@ export default function ExamReportPage() {
     () => [...examMarks].sort((a, b) => b.marksObtained - a.marksObtained),
     [examMarks],
   );
+
+  // Search by student name. Rank (#) stays the student's place in the whole exam.
+  const [search, setSearch] = useState("");
+  const shownResults = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const ranked = sortedResults.map((m, idx) => ({ m, rank: idx + 1 }));
+    return q ? ranked.filter(({ m }) => String(m.studentName ?? "").toLowerCase().includes(q)) : ranked;
+  }, [sortedResults, search]);
 
   return (
     <div className="flex flex-col min-h-screen bg-[#F5F7FA]">
@@ -183,8 +192,22 @@ export default function ExamReportPage() {
 
             {/* Student results table */}
             <Card className="border-none shadow-sm overflow-hidden">
-              <CardHeader className="bg-slate-50 border-b py-3 px-6">
-                <CardTitle className="text-base">Student Results</CardTitle>
+              <CardHeader className="bg-slate-50 border-b py-3 px-6 space-y-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <CardTitle className="text-base">
+                  Student Results
+                  {search.trim() && <span className="ml-2 text-xs font-normal text-muted-foreground">{shownResults.length} of {sortedResults.length}</span>}
+                </CardTitle>
+                <div className="relative">
+                  <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                  <Input placeholder="Search student…" className="h-9 w-60 pl-8 pr-8 bg-white"
+                    value={search} onChange={e => setSearch(e.target.value)} />
+                  {search && (
+                    <button type="button" title="Clear search" onClick={() => setSearch("")}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
+                      <X className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
               </CardHeader>
               <Table>
                 <TableHeader className="bg-slate-50">
@@ -197,19 +220,21 @@ export default function ExamReportPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {sortedResults.length === 0 ? (
+                  {shownResults.length === 0 ? (
                     <TableRow>
                       <TableCell colSpan={5} className="h-32 text-center text-muted-foreground">
-                        No marks recorded for this exam yet.
+                        {sortedResults.length === 0
+                          ? "No marks recorded for this exam yet."
+                          : <>No student matches &ldquo;{search.trim()}&rdquo;.</>}
                       </TableCell>
                     </TableRow>
-                  ) : sortedResults.map((m, idx) => {
+                  ) : shownResults.map(({ m, rank }) => {
                     const studentPct = m.status === "Absent"
                       ? null
                       : ((m.marksObtained / m.maxMarks) * 100).toFixed(1);
                     return (
                       <TableRow key={m.id} className="hover:bg-slate-50/50">
-                        <TableCell className="text-xs text-muted-foreground">{idx + 1}</TableCell>
+                        <TableCell className="text-xs text-muted-foreground">{rank}</TableCell>
                         <TableCell className="font-medium text-sm text-[#1E2A4A]">{m.studentName}</TableCell>
                         <TableCell className="text-right font-semibold">
                           {m.status === "Absent" ? "—" : `${m.marksObtained} / ${m.maxMarks}`}

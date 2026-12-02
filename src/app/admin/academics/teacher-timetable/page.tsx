@@ -41,6 +41,8 @@ import { toast } from "@/hooks/use-toast";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DAYS, type TimetableEntry } from "@/data/academicsData";
 import { useTimeSlotRows } from "@/hooks/useTimeSlotRows";
+import { PrintPortal } from "@/components/print-portal";
+import { useSettings } from "@/context/SettingsContext";
 
 type Day = TimetableEntry["day"];
 const DEFAULT_TIMES = { start: "10:00", end: "11:00" };
@@ -690,23 +692,173 @@ export default function TeacherTimetablePage() {
         </Dialog>
       </main>
 
-      <style jsx global>{`
-        @media print {
-          body {
-            background-color: white !important;
-          }
-          aside, header, .print\\:hidden {
-            display: none !important;
-          }
-          main {
-            padding: 0 !important;
-            margin: 0 !important;
-          }
-          .overflow-x-auto {
-            overflow: visible !important;
-          }
-        }
-      `}</style>
+      {/* What "Print Schedule" prints: a clean copy of the grid on one A4 landscape sheet. */}
+      {!loading && selectedTeacher && (
+        // margin 0: no room for the browser's own header/footer (URL, date, page numbers)
+        <PrintPortal landscape margin="0">
+          <TeacherTimetablePrint
+            teacherName={selectedTeacher.name}
+            days={gridDays}
+            slots={visibleSlots}
+            entries={teacherSchedule}
+            className={getClassName}
+          />
+        </PrintPortal>
+      )}
     </div>
   );
 }
+
+// ─── Printed timetable ──────────────────────────────────────────────────────
+// Letterhead (logo, address, title), details strip, the grid and a signature
+// footer, all on one A4 landscape sheet. Inline styles so the print looks the
+// same whatever the screen styles are.
+
+const NAVY = "#1E2A4A";
+const TEAL = "#0D7C8F";
+const GOLD = "#E8A020";
+const LINE = "#CBD5E1";
+
+/**
+ * The font shrinks as the number of rows (and classes stacked in one cell)
+ * grows, so the grid always fits under the letterhead on one sheet. Every
+ * class placed in the grid is printed — nothing is cut to fit.
+ */
+function TeacherTimetablePrint({ teacherName, days, slots, entries, className }: {
+  teacherName: string;
+  days: string[];
+  slots: string[];
+  entries: any[];
+  className: (classId: string) => string;
+}) {
+  const { settings } = useSettings();
+  const cell = (day: string, slot: string) =>
+    entries.filter((e: any) => dayKey(e.day) === day && e.timeSlot === slot);
+
+  const placed = entries.filter((e: any) => dayKey(e.day) && e.timeSlot);
+  const subjects = [...new Set(placed.map((e: any) => e.subjectName).filter(Boolean))].sort();
+  const classCount = new Set(placed.map((e: any) => e.classId)).size;
+  const onlineCount = placed.filter((e: any) => e.mode === "Online").length;
+  const contacts = [settings.contactPhone, settings.contactEmail].filter(Boolean).join("  ·  ");
+  const printedOn = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+
+  // Height left for the grid on A4 landscape (210mm − 2×8mm padding − letterhead,
+  // details and footer ≈ 60mm) ≈ 500px at 96dpi. A class takes ~2 lines; a row
+  // is as tall as its fullest cell.
+  const units = slots.reduce((sum, slot) => sum + Math.max(1, ...days.map(d => cell(d, slot).length)), 0);
+  const font = Math.max(7, Math.min(12, Math.floor(((500 - 28 - slots.length * 10) / Math.max(1, units) - 4) / 2.6)));
+  const cellPad = font >= 10 ? "6px 7px" : "3px 5px";
+
+  const details = [
+    { label: "Teacher", value: teacherName },
+    { label: "Subjects", value: subjects.join(", ") || "—" },
+    { label: "Classes", value: String(classCount) },
+    { label: "Sessions / Week", value: `${placed.length}${onlineCount ? ` (${onlineCount} online)` : ""}` },
+    { label: "Printed On", value: printedOn },
+  ];
+
+  return (
+    <div style={{ padding: "8mm", fontFamily: "Arial, Helvetica, sans-serif", color: NAVY, breakInside: "avoid" }}>
+      {/* Brand band */}
+      <div style={{ height: 5, borderRadius: "3px 3px 0 0", background: `linear-gradient(90deg, ${NAVY} 0%, ${TEAL} 70%, ${GOLD} 100%)` }} />
+
+      {/* Letterhead: logo + contacts on the left, title on the right */}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, padding: "10px 2px 8px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 14, minWidth: 0 }}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/Logo-bcc.webp" alt={settings.appName || "Logo"} style={{ height: 54, width: "auto", objectFit: "contain", flexShrink: 0 }} />
+          <div style={{ borderLeft: "1px solid #E2E8F0", paddingLeft: 14, minWidth: 0 }}>
+            {settings.address && <div style={{ fontSize: 10.5, color: "#475569", lineHeight: 1.4 }}>{settings.address}</div>}
+            {contacts && <div style={{ fontSize: 10.5, color: "#64748B", lineHeight: 1.4 }}>{contacts}</div>}
+          </div>
+        </div>
+        <div style={{ textAlign: "right", flexShrink: 0 }}>
+          <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.18em", textTransform: "uppercase", color: TEAL }}>Weekly Schedule</div>
+          <div style={{ fontSize: 19, fontWeight: 700, lineHeight: 1.2 }}>Teacher Timetable</div>
+          <div style={{ fontSize: 12, color: "#475569", marginTop: 1 }}>{teacherName}</div>
+        </div>
+      </div>
+
+      {/* Details strip */}
+      <div style={{ display: "grid", gridTemplateColumns: "1.2fr 2.4fr 0.7fr 1fr 0.9fr", gap: 1, background: "#E2E8F0", border: "1px solid #E2E8F0", borderRadius: 5, overflow: "hidden", marginBottom: 10 }}>
+        {details.map(d => (
+          <div key={d.label} style={{ background: "#F8FAFC", padding: "5px 9px", minWidth: 0 }}>
+            <div style={{ fontSize: 8, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: "#64748B" }}>{d.label}</div>
+            <div style={{ fontSize: 11, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{d.value}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* The grid */}
+      <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: 0, tableLayout: "fixed", fontSize: font, border: `1px solid ${LINE}`, borderRadius: 6, overflow: "hidden" }}>
+        <colgroup>
+          <col style={{ width: "12%" }} />
+          {days.map(d => <col key={d} />)}
+        </colgroup>
+        <thead>
+          <tr>
+            <th style={{ ...th, borderLeft: "none" }}>Time</th>
+            {days.map(d => <th key={d} style={th}>{DAY_LABELS[d as keyof typeof DAY_LABELS] ?? d}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {slots.map((slot, r) => (
+            <tr key={slot} style={{ breakInside: "avoid" }}>
+              <td style={{ ...td, padding: cellPad, borderLeft: "none", background: "#EEF2F7", fontWeight: 700, textAlign: "center", verticalAlign: "middle", whiteSpace: "nowrap" }}>
+                {slot}
+              </td>
+              {days.map(d => {
+                const list = cell(d, slot);
+                return (
+                  <td key={d} style={{ ...td, padding: cellPad, background: r % 2 ? "#FAFBFC" : "#FFFFFF" }}>
+                    {list.map((e: any, i: number) => (
+                      <div key={e.id} style={{
+                        borderLeft: `3px solid ${e.mode === "Online" ? GOLD : TEAL}`, paddingLeft: 5,
+                        marginTop: i ? 4 : 0,
+                      }}>
+                        <div style={{ fontWeight: 700, color: TEAL, lineHeight: 1.25 }}>{e.subjectName}</div>
+                        <div style={{ color: NAVY, lineHeight: 1.25 }}>
+                          {className(e.classId)}
+                          {e.mode === "Online" && <span style={{ color: "#B7791F", fontWeight: 700 }}> · Online</span>}
+                        </div>
+                      </div>
+                    ))}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
+      {/* Legend + signatures */}
+      <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 24, marginTop: 12 }}>
+        <div style={{ display: "flex", gap: 14, fontSize: 9.5, color: "#64748B" }}>
+          <span><span style={{ display: "inline-block", width: 9, height: 9, background: TEAL, borderRadius: 2, verticalAlign: "middle", marginRight: 4 }} />Offline class</span>
+          <span><span style={{ display: "inline-block", width: 9, height: 9, background: GOLD, borderRadius: 2, verticalAlign: "middle", marginRight: 4 }} />Online class</span>
+        </div>
+        <div style={{ display: "flex", gap: 36 }}>
+          {["Teacher", "Principal / Director"].map(l => (
+            <div key={l} style={{ textAlign: "center", width: 150 }}>
+              <div style={{ height: 22, borderBottom: "1px solid #94A3B8" }} />
+              <div style={{ fontSize: 9.5, color: "#64748B", marginTop: 3 }}>{l}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div style={{ marginTop: 8, paddingTop: 4, borderTop: "1px solid #E2E8F0", fontSize: 8.5, color: "#94A3B8", textAlign: "center" }}>
+        {settings.appName}
+      </div>
+    </div>
+  );
+}
+
+const th: React.CSSProperties = {
+  background: NAVY, color: "#fff", padding: "6px 4px", fontWeight: 700, textAlign: "center",
+  fontSize: "0.92em", letterSpacing: "0.06em", textTransform: "uppercase",
+  borderLeft: "1px solid #33406A",
+};
+const td: React.CSSProperties = {
+  borderTop: `1px solid ${LINE}`, borderLeft: `1px solid ${LINE}`,
+  verticalAlign: "top", wordBreak: "break-word",
+};

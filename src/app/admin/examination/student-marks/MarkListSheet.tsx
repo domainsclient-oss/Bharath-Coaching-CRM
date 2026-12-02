@@ -134,7 +134,10 @@ const PRINT_TARGET = "student-marks-print-target";
 
 export const MARK_PRINT_CSS = `
 @media print {
-  @page { size: A4 portrait; margin: 8mm; }
+  /* margin 0 leaves the browser no room for its own header/footer (date, URL,
+     "1/12" page numbers), which made each student's sheet look numbered. The
+     8mm white space is put back as padding on each sheet below. */
+  @page { size: A4 portrait; margin: 0; }
   /* Fallback for browsers without :has() */
   body.${PRINT_CLASS} * { visibility: hidden; }
   body.${PRINT_CLASS} .${PRINT_TARGET}, body.${PRINT_CLASS} .${PRINT_TARGET} * { visibility: visible; }
@@ -156,8 +159,10 @@ export const MARK_PRINT_CSS = `
     }
     body.${PRINT_CLASS} .${PRINT_TARGET} { position: static !important; display: block !important; }
   }
-  /* Bulk print: one student per sheet */
-  .mark-sheet-page { break-after: page; page-break-after: always; }
+  body.${PRINT_CLASS} .${PRINT_TARGET} { padding: 8mm !important; box-sizing: border-box !important; }
+  /* Bulk print: one student per sheet, each with its own 8mm edge */
+  body.${PRINT_CLASS} #bulk-mark-lists.${PRINT_TARGET} { padding: 0 !important; }
+  .mark-sheet-page { padding: 8mm; box-sizing: border-box; break-after: page; page-break-after: always; }
   .mark-sheet-page:last-child { break-after: auto; page-break-after: auto; }
 }`;
 

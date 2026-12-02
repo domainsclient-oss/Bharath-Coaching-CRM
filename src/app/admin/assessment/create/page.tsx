@@ -4,7 +4,7 @@ import { useState, useMemo, useEffect } from "react";
 import Link from "next/link";
 import {
   ChevronRight, Plus, BookOpen, Clock, CheckCircle2,
-  Trash2, Edit2, Eye, Save, ListChecks, ChevronLeft, BarChart3, FileUp, FileText, X, Loader2,
+  Trash2, Edit2, Eye, Save, ListChecks, ChevronLeft, BarChart3, FileUp, FileText, X, Loader2, Search,
 } from "lucide-react";
 import { deleteStoredFile, MAX_UPLOAD_MB, saveStoredFile, uploadProblem } from "@/lib/studyMaterials";
 import { hasQuestionPaper, openQuestionPaper, ONLINE_EXAMS } from "@/lib/onlineExam";
@@ -252,7 +252,28 @@ export default function OnlineExamPage() {
   const completed = exams.filter(e => e.status === "Completed").length;
   // Click a card to show only those exams.
   const [statusView, setStatusView] = useState<"All" | "Published" | "Live" | "Draft" | "Completed">("All");
-  const shownExams = statusView === "All" ? exams : exams.filter(e => e.status === statusView);
+  // Search + class / subject filters on the exam list (combined with the status card).
+  const [search, setSearch]               = useState("");
+  const [classFilter, setClassFilter]     = useState("All");
+  const [subjectFilter, setSubjectFilter] = useState("All");
+  // Subjects that have exams (for the chosen class, if any).
+  const subjectOptions = useMemo(
+    () => Array.from(new Set(
+      exams.filter(e => classFilter === "All" || e.class === classFilter).map(e => e.subject).filter(Boolean),
+    )).sort(),
+    [exams, classFilter],
+  );
+  const filtersOn = !!search.trim() || classFilter !== "All" || subjectFilter !== "All";
+  const clearFilters = () => { setSearch(""); setClassFilter("All"); setSubjectFilter("All"); };
+  const shownExams = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return exams.filter(e =>
+      (statusView === "All" || e.status === statusView) &&
+      (classFilter === "All" || e.class === classFilter) &&
+      (subjectFilter === "All" || e.subject === subjectFilter) &&
+      (!q || e.title.toLowerCase().includes(q) || (e.subject ?? "").toLowerCase().includes(q)),
+    );
+  }, [exams, statusView, classFilter, subjectFilter, search]);
 
   return (
     <div className="flex flex-col min-h-screen bg-[#F5F7FA]">
@@ -309,10 +330,40 @@ export default function OnlineExamPage() {
 
         {/* Exam List */}
         <Card className="border-none shadow-sm overflow-hidden">
-          <CardHeader className="bg-slate-50 border-b py-3 px-6">
+          <CardHeader className="bg-slate-50 border-b py-3 px-6 space-y-0 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
             <CardTitle className="text-base">
               {examsLoading ? "Loading..." : `${shownExams.length} Exam${shownExams.length !== 1 ? "s" : ""}${statusView !== "All" ? ` · ${statusView === "Published" ? "Upcoming" : statusView}` : ""}`}
             </CardTitle>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                <Input placeholder="Search exam title or subject…" className="h-9 w-56 pl-8 bg-white"
+                  value={search} onChange={e => setSearch(e.target.value)} />
+              </div>
+              <Select value={classFilter} onValueChange={v => {
+                setClassFilter(v);
+                // Drop the subject filter if that class has no exams in it.
+                if (subjectFilter !== "All" && v !== "All" && !exams.some(e => e.class === v && e.subject === subjectFilter)) setSubjectFilter("All");
+              }}>
+                <SelectTrigger className="h-9 w-36 bg-white"><SelectValue placeholder="Class" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="All">All Classes</SelectItem>
+                  {CLASSES.map(c => <SelectItem key={c} value={c}>Class {c}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              <Select value={subjectFilter} onValueChange={setSubjectFilter}>
+                <SelectTrigger className="h-9 w-40 bg-white"><SelectValue placeholder="Subject" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="All">All Subjects</SelectItem>
+                  {subjectOptions.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              {filtersOn && (
+                <Button variant="ghost" size="sm" className="h-9 gap-1 text-muted-foreground" onClick={clearFilters}>
+                  <X className="h-4 w-4" /> Clear
+                </Button>
+              )}
+            </div>
           </CardHeader>
 
           {examsLoading ? (
@@ -337,7 +388,9 @@ export default function OnlineExamPage() {
                 {shownExams.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={8} className="h-32 text-center text-muted-foreground">
-                      {statusView === "All" ? "No exams yet. Click \"Create Exam\" to get started." : "No exams in this group. Click the card again to show all exams."}
+                      {filtersOn
+                        ? <>No exams match your search / filters. <button className="text-[#0D7C8F] underline" onClick={clearFilters}>Clear filters</button></>
+                        : statusView === "All" ? "No exams yet. Click \"Create Exam\" to get started." : "No exams in this group. Click the card again to show all exams."}
                     </TableCell>
                   </TableRow>
                 ) : shownExams.map(exam => (
