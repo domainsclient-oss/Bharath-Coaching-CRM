@@ -2,15 +2,15 @@
 
 /**
  * Follow-up Notes on a lead: a table of conversations — Date, Conversation,
- * Attend By, Status (Contacted / Interest / Demo Scheduled / Joined / Not Interest). A note can be edited
- * for 24 hours after it is added, then it is locked.
+ * Attend By, Status (Contacted / Interest / Demo Scheduled / Joined / Not Interest). Notes can be edited
+ * at any time.
  *
  * Saved on the lead as `followUpNotes` (an array). Notes written before this
  * existed were one text field (`notes`); they are still shown underneath.
  */
 
 import { useEffect, useMemo, useState } from "react";
-import { Lock, Pencil, Plus, Loader2 } from "lucide-react";
+import { Pencil, Plus, Loader2 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -39,19 +39,9 @@ export interface FollowUpNote {
   conversation: string;
   attendedBy: string;
   status: NoteStatus;
-  /** ISO time the note was added — editing closes 24 hours after this */
+  /** ISO time the note was added */
   createdAt: string;
   updatedAt?: string;
-}
-
-const EDIT_WINDOW_MS = 24 * 60 * 60 * 1000;
-const canEdit = (n: FollowUpNote, now = Date.now()) => now - new Date(n.createdAt).getTime() < EDIT_WINDOW_MS;
-
-/** "5h 20m left to edit" */
-function editTimeLeft(n: FollowUpNote, now = Date.now()) {
-  const ms = EDIT_WINDOW_MS - (now - new Date(n.createdAt).getTime());
-  const h = Math.floor(ms / 3_600_000), m = Math.floor((ms % 3_600_000) / 60_000);
-  return h > 0 ? `${h}h ${m}m left to edit` : `${m}m left to edit`;
 }
 
 const STATUS_TONE: Record<NoteStatus, string> = {
@@ -128,9 +118,6 @@ export function FollowUpNotes({ leadId, lead, leadStatus, notes, legacyNotes, on
 
   // Fill "Attend By" once the signed-in user has loaded.
   useEffect(() => { if (me) setForm(f => (f.attendedBy ? f : { ...f, attendedBy: me })); }, [me]);
-  // Re-check the 24-hour window every minute so Edit buttons lock on time.
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 60_000); return () => clearInterval(t); }, []);
 
   const sorted = useMemo(
     () => [...notes].sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt)),
@@ -208,11 +195,6 @@ export function FollowUpNotes({ leadId, lead, leadStatus, notes, legacyNotes, on
 
   const saveEdit = async () => {
     if (!editing) return;
-    if (!canEdit(editing)) {
-      toast({ variant: "destructive", title: "Editing closed", description: "Notes can only be edited within 24 hours of adding them." });
-      setEditing(null);
-      return;
-    }
     if (!editForm.conversation.trim()) {
       toast({ variant: "destructive", title: "Conversation required" });
       return;
@@ -314,9 +296,7 @@ export function FollowUpNotes({ leadId, lead, leadStatus, notes, legacyNotes, on
                   <TableRow>
                     <TableCell colSpan={5} className="h-24 text-center text-sm text-muted-foreground">No follow-up notes yet.</TableCell>
                   </TableRow>
-                ) : sorted.map(n => {
-                  const editable = canEdit(n, now);
-                  return (
+                ) : sorted.map(n => (
                     <TableRow key={n.id} className="align-top">
                       <TableCell className="text-sm whitespace-nowrap">{fmtDate(n.date)}</TableCell>
                       <TableCell className="text-sm whitespace-pre-line">
@@ -326,22 +306,12 @@ export function FollowUpNotes({ leadId, lead, leadStatus, notes, legacyNotes, on
                       <TableCell className="text-sm whitespace-nowrap">{n.attendedBy || "—"}</TableCell>
                       <TableCell><Badge variant="outline" className={`text-xs ${STATUS_TONE[n.status] ?? ""}`}>{n.status}</Badge></TableCell>
                       <TableCell className="text-right">
-                        {editable ? (
-                          <div className="flex flex-col items-end gap-0.5">
-                            <Button variant="ghost" size="sm" className="h-7 gap-1 text-[#0D7C8F]" onClick={() => openEdit(n)}>
-                              <Pencil className="h-3.5 w-3.5" /> Edit
-                            </Button>
-                            <span className="text-[10px] text-muted-foreground">{editTimeLeft(n, now)}</span>
-                          </div>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-[10px] text-muted-foreground" title="Notes can be edited for 24 hours after they are added">
-                            <Lock className="h-3 w-3" /> Locked
-                          </span>
-                        )}
+                        <Button variant="ghost" size="sm" className="h-7 gap-1 text-[#0D7C8F]" onClick={() => openEdit(n)}>
+                          <Pencil className="h-3.5 w-3.5" /> Edit
+                        </Button>
                       </TableCell>
                     </TableRow>
-                  );
-                })}
+                ))}
               </TableBody>
             </Table>
           </div>
