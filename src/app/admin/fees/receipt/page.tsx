@@ -715,7 +715,18 @@ export default function FeesReceiptPage() {
 
         {printBatchIds && (
           <div id="receipt-print-batch" className="hidden print:block">
-            <style>{printOnlyCss("receipt-print-batch", "8mm")}</style>
+            <style>{`${printOnlyCss("receipt-print-batch", "8mm")}
+              @media print {
+                #receipt-print-batch {
+                  border: 0 !important;
+                  box-shadow: none !important;
+                }
+                #receipt-print-batch .receipt-page {
+                  border: 0 !important;
+                  box-shadow: none !important;
+                }
+              }
+            `}</style>
             {printBatchRecords.map((record, index) => (
               <Card
                 key={record.id}

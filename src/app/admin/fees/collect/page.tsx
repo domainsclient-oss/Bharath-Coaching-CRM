@@ -689,7 +689,7 @@ export default function CollectFeesPage() {
           </div>
         </div>
 
-        {missingFee.length > 0 && (
+        {!loading && missingFee.length > 0 && (
           <Card className="border-amber-300 bg-amber-50">
             <CardContent className="p-4 flex flex-wrap items-center justify-between gap-3">
               <p className="text-sm text-amber-900">
