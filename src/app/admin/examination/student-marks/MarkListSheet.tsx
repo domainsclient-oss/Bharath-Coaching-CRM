@@ -32,7 +32,7 @@ export function MarkListBody({ row }: { row: MarkListRow }) {
   const { settings } = useSettings();
   const exam = row.exam;
   return (
-    <div className="p-6 space-y-6">
+    <div className="mark-sheet-body p-6 space-y-6">
       {/* Student info */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4 bg-slate-50 rounded-lg p-4">
         {[
@@ -107,14 +107,16 @@ export function MarkListBody({ row }: { row: MarkListRow }) {
         </div>
       </div>
 
-      {/* Footer */}
-      <div className="grid grid-cols-2 gap-8 pt-10 text-xs text-muted-foreground">
-        <div className="border-t pt-2 text-center">Class Teacher</div>
-        <div className="border-t pt-2 text-center">Parent / Guardian</div>
-      </div>
-      <div className="text-center text-xs text-muted-foreground border-t pt-4">
-        <p>{settings.appName} — {settings.address}</p>
-        <p>Phone: {settings.contactPhone} | Email: {settings.contactEmail}</p>
+      {/* Footer — on paper it sits at the bottom of the sheet (see .mark-sheet-footer) */}
+      <div className="mark-sheet-footer space-y-6">
+        <div className="grid grid-cols-2 gap-8 pt-10 text-xs text-muted-foreground">
+          <div className="border-t pt-2 text-center">Class Teacher</div>
+          <div className="border-t pt-2 text-center">Parent / Guardian</div>
+        </div>
+        <div className="text-center text-xs text-muted-foreground border-t pt-4">
+          <p>{settings.appName} — {settings.address}</p>
+          <p>Phone: {settings.contactPhone} | Email: {settings.contactEmail}</p>
+        </div>
       </div>
     </div>
   );
@@ -159,11 +161,16 @@ export const MARK_PRINT_CSS = `
     }
     body.${PRINT_CLASS} .${PRINT_TARGET} { position: static !important; display: block !important; }
   }
-  body.${PRINT_CLASS} .${PRINT_TARGET} { padding: 8mm !important; box-sizing: border-box !important; }
-  /* Bulk print: one student per sheet, each with its own 8mm edge */
-  body.${PRINT_CLASS} #bulk-mark-lists.${PRINT_TARGET} { padding: 0 !important; }
-  .mark-sheet-page { padding: 8mm; box-sizing: border-box; break-after: page; page-break-after: always; }
-  .mark-sheet-page:last-child { break-after: auto; page-break-after: auto; }
+  /* One student per sheet (single and bulk print). Each sheet is a full A4 page
+     with its own 8mm edge; the signatures + centre address go to the bottom. */
+  .mark-sheet-page {
+    display: flex !important; flex-direction: column; min-height: 296mm;
+    padding: 8mm; box-sizing: border-box;
+  }
+  /* New sheet before every student but the first (no blank page at the end) */
+  .mark-sheet-page + .mark-sheet-page { break-before: page; page-break-before: always; }
+  .mark-sheet-page .mark-sheet-body { flex: 1 1 auto; display: flex; flex-direction: column; }
+  .mark-sheet-page .mark-sheet-footer { margin-top: auto !important; padding-top: 1.5rem; break-inside: avoid; }
 }`;
 
 /** Print `target` on its own, then tidy up. Waits for its images (the logo) first. */
