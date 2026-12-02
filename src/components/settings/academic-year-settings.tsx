@@ -15,7 +15,8 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Plus, Save, Trash2, CalendarClock, PauseCircle } from "lucide-react";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Plus, Save, Trash2, CalendarClock, PauseCircle, Pencil } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 import { BOARDS } from "@/config/boards";
 import { academicYearEndDate, academicYearOf, nextAcademicYear } from "@/config/academicYear";
@@ -30,30 +31,28 @@ interface YearForm { completionDate: string; boards: { board: string; date: stri
 const fmt = (key: string) =>
   key ? new Date(`${key}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "—";
 
-const previousYear = (year: string) => {
-  const start = Number(year.slice(0, 4));
-  return `${start - 1}-${start}`;
-};
-
 export function AcademicYearSettings() {
   const { currentBranch } = useBranch();
   const { calendar, loading } = useAcademicCalendar();
   const { data: students } = useFirestoreCollection<LifecycleStudent>("students", currentBranch);
   const [form, setForm] = useState<Record<string, YearForm>>({});
   const [saving, setSaving] = useState(false);
+  // The one year open in the editor. Defaults to the current year.
+  const [editing, setEditing] = useState<string | null>(null);
+  // Years with a row of their own (saved, or added here). Removing a year takes it out.
+  const [listed, setListed] = useState<string[]>([]);
+  // The "Add academic year" form, when open.
+  const [adding, setAdding] = useState<{ year: string; date: string } | null>(null);
 
   const current = academicYearOf();
+  const year = editing ?? current;
   const today = todayKey();
-
-  // Last year, this year, next year, and any other year already set.
-  const years = useMemo(() => {
-    const set = new Set([previousYear(current), current, nextAcademicYear(current), ...Object.keys(calendar)]);
-    return [...set].filter(y => /^\d{4}-\d{4}$/.test(y)).sort().reverse();
-  }, [calendar, current]);
 
   useEffect(() => {
     if (loading) return;
-    setForm(Object.fromEntries(years.map(y => [y, {
+    const saved = Object.keys(calendar).filter(y => /^\d{4}-\d{4}$/.test(y));
+    setListed(saved);
+    setForm(Object.fromEntries(saved.map(y => [y, {
       completionDate: calendar[y]?.completionDate ?? "",
       boards: Object.entries(calendar[y]?.boards ?? {}).map(([board, date]) => ({ board, date })),
     }])));
@@ -78,10 +77,42 @@ export function AcademicYearSettings() {
     return map;
   }, [students]);
 
-  // Show the current year, plus any year that has active Class 12 students or a saved date.
-  const hasSavedDate = (y: string) =>
-    !!calendar[y]?.completionDate || Object.keys(calendar[y]?.boards ?? {}).length > 0;
-  const shownYears = years.filter(y => y === current || counts.has(y) || hasSavedDate(y));
+  // The current year, every listed year, and any year with active Class 12 students.
+  const years = useMemo(
+    () => [...new Set([current, ...listed, ...counts.keys()])].sort().reverse(),
+    [current, listed, counts],
+  );
+
+  // Future years that can still be added (the next ten not already in the table).
+  const addableYears = useMemo(() => {
+    const out: string[] = [];
+    let y = current;
+    for (let i = 0; i < 10; i++) {
+      y = nextAcademicYear(y);
+      if (!years.includes(y)) out.push(y);
+    }
+    return out;
+  }, [current, years]);
+
+  const openAdd = () => {
+    const first = addableYears[0];
+    if (first) setAdding({ year: first, date: academicYearEndDate(first) });
+  };
+
+  const confirmAdd = () => {
+    if (!adding?.year || !adding.date) return;
+    setListed(l => [...l, adding.year]);
+    setForm(f => ({ ...f, [adding.year]: { completionDate: adding.date, boards: [] } }));
+    setEditing(adding.year);
+    setAdding(null);
+  };
+
+  // Drops the year's dates. Takes effect on Save, like every other change here.
+  const removeYear = (yr: string) => {
+    setListed(l => l.filter(x => x !== yr));
+    setForm(f => { const { [yr]: _, ...rest } = f; return rest; });
+    if (editing === yr) setEditing(null);
+  };
 
   const updateYear = (year: string, patch: Partial<YearForm>) =>
     setForm(f => ({ ...f, [year]: { ...(f[year] ?? { completionDate: "", boards: [] }), ...patch } }));
@@ -121,6 +152,11 @@ export function AcademicYearSettings() {
 
   if (loading) return <div className="space-y-3">{[...Array(3)].map((_, i) => <Skeleton key={i} className="h-28 w-full" />)}</div>;
 
+  const y = form[year] ?? { completionDate: "", boards: [] };
+  const effective = y.completionDate || academicYearEndDate(year);
+  const c = counts.get(year);
+  const usedBoards = new Set(y.boards.map(b => b.board.toUpperCase()));
+
   return (
     <div className="space-y-5">
       <p className="text-sm text-muted-foreground">
@@ -130,22 +166,12 @@ export function AcademicYearSettings() {
         Students on Hold are never moved automatically.
       </p>
 
-      {shownYears.map(year => {
-        const y = form[year] ?? { completionDate: "", boards: [] };
-        const effective = y.completionDate || academicYearEndDate(year);
-        const c = counts.get(year);
-        const done = today > effective;
-        const usedBoards = new Set(y.boards.map(b => b.board.toUpperCase()));
-        return (
-          <div key={year} className="rounded-lg border bg-white p-4 space-y-4">
+          <div className="rounded-lg border bg-white p-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <CalendarClock className="h-4 w-4 text-[#0D7C8F]" />
                 <span className="font-bold text-[#1E2A4A]">{year}</span>
                 {year === current && <Badge className="bg-[#0D7C8F]/10 text-[#0D7C8F] hover:bg-[#0D7C8F]/10">Current year</Badge>}
-                <Badge variant="outline" className={done ? "text-slate-500" : "text-green-700 border-green-300"}>
-                  {done ? "Date passed" : "Upcoming"}
-                </Badge>
               </div>
               <span className="text-xs text-muted-foreground flex items-center gap-2">
                 {c ? `${c.total} active Class 12 student${c.total !== 1 ? "s" : ""}` : "No active Class 12 students"}
@@ -192,9 +218,96 @@ export function AcademicYearSettings() {
               )}
             </div>
           </div>
-        );
-      })}
 
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm font-semibold text-[#1E2A4A]">All academic years</span>
+        <Button variant="outline" size="sm" className="h-8 text-xs gap-1" onClick={openAdd} disabled={!!adding || !addableYears.length}>
+          <Plus className="h-3 w-3" /> Add academic year
+        </Button>
+      </div>
+
+      {adding && (
+        <div className="rounded-lg border bg-white p-4 grid sm:grid-cols-[1fr_1fr_auto] gap-3 items-end">
+          <div className="space-y-1.5">
+            <Label className="text-xs">Academic year</Label>
+            <Select value={adding.year} onValueChange={v => setAdding({ year: v, date: academicYearEndDate(v) })}>
+              <SelectTrigger className="h-9"><SelectValue placeholder="Year" /></SelectTrigger>
+              <SelectContent>
+                {addableYears.map(yr => <SelectItem key={yr} value={yr}>{yr}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1.5">
+            <Label className="text-xs">Class 12 completion date</Label>
+            <Input type="date" className="h-9" value={adding.date} onChange={e => setAdding({ ...adding, date: e.target.value })} />
+          </div>
+          <div className="flex gap-2">
+            <Button size="sm" className="h-9 bg-[#1E2A4A] hover:bg-[#0D7C8F]" onClick={confirmAdd} disabled={!adding.date}>Add</Button>
+            <Button variant="ghost" size="sm" className="h-9" onClick={() => setAdding(null)}>Cancel</Button>
+          </div>
+        </div>
+      )}
+
+      <div className="rounded-lg border bg-white overflow-x-auto">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Academic year</TableHead>
+              <TableHead>Class 12 completion date</TableHead>
+              <TableHead>Board dates</TableHead>
+              <TableHead>Active Class 12</TableHead>
+              <TableHead>Status</TableHead>
+              <TableHead className="w-32" />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {years.map(yr => {
+              const f = form[yr] ?? { completionDate: "", boards: [] };
+              const date = f.completionDate || academicYearEndDate(yr);
+              const n = counts.get(yr);
+              const boards = f.boards.filter(b => b.board && b.date);
+              const passed = today > date;
+              return (
+                <TableRow key={yr} className={yr === year ? "bg-[#0D7C8F]/5" : undefined}>
+                  <TableCell className="font-semibold text-[#1E2A4A] whitespace-nowrap">
+                    {yr}
+                    {yr === current && <Badge className="ml-2 bg-[#0D7C8F]/10 text-[#0D7C8F] hover:bg-[#0D7C8F]/10">Current</Badge>}
+                  </TableCell>
+                  <TableCell className="whitespace-nowrap">
+                    {fmt(date)}
+                    {!f.completionDate && <span className="ml-1 text-xs text-muted-foreground">(default)</span>}
+                  </TableCell>
+                  <TableCell className="text-xs">
+                    {boards.length ? boards.map(b => <div key={b.board}>{b.board}: {fmt(b.date)}</div>) : "—"}
+                  </TableCell>
+                  <TableCell>
+                    {n?.total ?? 0}
+                    {n?.held ? <span className="ml-1 text-xs text-amber-700">({n.held} on hold)</span> : null}
+                  </TableCell>
+                  <TableCell className={passed ? "text-slate-500" : "text-green-700"}>
+                    {passed ? "Date passed" : "Not reached yet"}
+                  </TableCell>
+                  <TableCell>
+                    <div className="flex items-center justify-end gap-1">
+                      {yr === year
+                        ? <span className="text-xs font-medium text-[#0D7C8F] px-2">Editing</span>
+                        : <Button variant="ghost" size="sm" className="h-8 text-xs gap-1" onClick={() => setEditing(yr)}>
+                            <Pencil className="h-3 w-3" /> Edit
+                          </Button>}
+                      {yr !== current && listed.includes(yr) && (
+                        <Button variant="ghost" size="icon" className="h-8 w-8 text-red-500 hover:bg-red-50"
+                          title={`Remove ${yr}`} aria-label={`Remove ${yr}`} onClick={() => removeYear(yr)}>
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      )}
+                    </div>
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </div>
 
       <Button type="button" onClick={handleSave} className="bg-[#1E2A4A] hover:bg-[#0D7C8F]" disabled={saving}>
         <Save className="mr-2 h-4 w-4" /> {saving ? "Saving…" : "Save Changes"}
