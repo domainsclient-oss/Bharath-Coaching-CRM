@@ -5,8 +5,11 @@ import { CLASS_FILTER_OPTIONS } from "@/config/academics";
 import { useState, useMemo, useEffect } from "react";
 import Link from "next/link";
 import {
-  ChevronLeft, ChevronRight, Printer, Download, FileText, IndianRupee, Loader2, MessageCircle,
+  ChevronLeft, ChevronRight, Printer, Download, FileText, IndianRupee, Loader2, MessageCircle, Check, ExternalLink,
 } from "lucide-react";
+import {
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
+} from "@/components/ui/dialog";
 import { SharedHeader } from "@/components/layout/shared-header";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -66,6 +69,8 @@ interface FeeDoc {
   description?: string;
   dueDate?: string;
   installments?: { amount: number; date: string }[];
+  /** Last day the receipt was sent to the parent on WhatsApp (yyyy-mm-dd) */
+  receiptSentOn?: string;
 }
 
 // Class is typed free-form on Add Fee Record ("10", "Class 10", "10th"), so compare the number only
@@ -444,15 +449,28 @@ export default function FeesReceiptPage() {
     }
   };
 
-  const handleSendWhatsApp = async () => {
-    if (!selected) return;
-    setSharingReceipt(true);
+  // ── WhatsApp ───────────────────────────────────────────────────────────────
+  // No WhatsApp API is connected, so a receipt goes out through the parent's chat:
+  //  · phone / tablet: the share menu sends the PDF itself (pick WhatsApp);
+  //  · computer: the PDF is downloaded and WhatsApp opens on the parent's number
+  //    with the message typed — attach the PDF and press send.
+  // Used by the single "Send WhatsApp" button and the bulk send list alike.
+  const parentPhoneOf = (r: Rec) => {
+    const studentId = r.studentId || studentOf.get(r.id)?.id;
+    return studentWaNumber(students.find(student => student.id === studentId) ?? {});
+  };
+  const receiptMessage = (r: Rec) => {
+    const bill = r.billNo ? ` (Receipt No. ${r.billNo})` : "";
+    return r.balance <= 0
+      ? `Dear Parent, payment of ${fmt(r.collected)} for ${r.studentName} has been received${bill}. Please find the paid receipt attached. — ${settings.appName}`
+      : `Dear Parent, please find the fee receipt for ${r.studentName}${bill}. Paid: ${fmt(r.collected)}; balance due: ${fmt(r.balance)}. — ${settings.appName}`;
+  };
+  /** Send one receipt. Must be called straight from a click (it may open a window). */
+  const sendReceiptOnWhatsApp = async (r: Rec): Promise<"shared" | "opened" | "popup-blocked" | "cancelled" | "failed"> => {
     const whatsappWindow = typeof navigator.share === "function" ? null : window.open("about:blank", "_blank");
-    const message = selected.balance <= 0
-      ? `Dear Parent, payment of ${fmt(selected.collected)} for ${selected.studentName} has been received. Please find the paid receipt attached. — ${settings.appName}`
-      : `Dear Parent, please find the fee receipt for ${selected.studentName}. Paid: ${fmt(selected.collected)}; balance due: ${fmt(selected.balance)}. — ${settings.appName}`;
+    const message = receiptMessage(r);
     try {
-      const data = receiptDataOf(selected);
+      const data = receiptDataOf(r);
       const fileName = feeReceiptFileName(data);
       const pdf = await createFeeReceiptPdf(data);
       const file = new File([pdf], fileName, { type: "application/pdf" });
@@ -460,41 +478,89 @@ export default function FeesReceiptPage() {
         try {
           await navigator.share({ files: [file], title: "Fee receipt", text: message });
           whatsappWindow?.close();
-          toast({ title: "Receipt shared", description: "Choose WhatsApp in the share menu to send it to the parent." });
-          return;
+          return "shared";
         } catch (error) {
           if (error instanceof DOMException && error.name === "AbortError") {
             whatsappWindow?.close();
-            return;
+            return "cancelled";
           }
           console.error("[share fee receipt]", error);
         }
       }
 
       downloadBlob(pdf, fileName);
-      const studentId = selected.studentId || studentOf.get(selected.id)?.id;
-      const phone = studentWaNumber(students.find(student => student.id === studentId) ?? {});
-      const whatsappUrl = `https://wa.me/${phone}?text=${encodeURIComponent(message)}`;
-      let popupBlocked = false;
+      const whatsappUrl = `https://wa.me/${parentPhoneOf(r)}?text=${encodeURIComponent(message)}`;
       if (whatsappWindow) {
         whatsappWindow.location.href = whatsappUrl;
-      } else {
-        const opened = window.open(whatsappUrl, "_blank");
-        popupBlocked = !opened;
+        return "opened";
       }
-      toast({
-        title: "Receipt downloaded",
-        description: popupBlocked
-          ? "Allow pop-ups to open WhatsApp, then attach the downloaded PDF."
-          : "Attach the PDF in WhatsApp to send it to the parent.",
-      });
+      return window.open(whatsappUrl, "_blank") ? "opened" : "popup-blocked";
     } catch (error) {
       whatsappWindow?.close();
       console.error("[send fee receipt]", error);
-      toast({ variant: "destructive", title: "Could not prepare receipt", description: "Please try again or download the PDF." });
+      return "failed";
+    }
+  };
+  /** Remember the send on the fee record (shown as "Sent" in the list). */
+  const markReceiptSent = (r: Rec) =>
+    updateDocument("fees", r.id, { receiptSentOn: new Date().toISOString().slice(0, 10) })
+      .catch(err => console.error("[receipt sent mark]", err));
+
+  const handleSendWhatsApp = async () => {
+    if (!selected) return;
+    setSharingReceipt(true);
+    try {
+      const result = await sendReceiptOnWhatsApp(selected);
+      if (result === "shared" || result === "opened") void markReceiptSent(selected);
+      if (result === "shared") toast({ title: "Receipt shared", description: "Choose WhatsApp in the share menu to send it to the parent." });
+      else if (result === "opened") toast({ title: "Receipt downloaded", description: "Attach the PDF in WhatsApp to send it to the parent." });
+      else if (result === "popup-blocked") toast({ title: "Receipt downloaded", description: "Allow pop-ups to open WhatsApp, then attach the downloaded PDF." });
+      else if (result === "failed") toast({ variant: "destructive", title: "Could not prepare receipt", description: "Please try again or download the PDF." });
     } finally {
       setSharingReceipt(false);
     }
+  };
+
+  // Bulk send: a list to work through, one parent per click (WhatsApp needs a
+  // click per chat). Each one is ticked off as it is opened.
+  const [waQueue, setWaQueue] = useState<string[] | null>(null);
+  const [waDone, setWaDone]   = useState<Set<string>>(new Set());
+  const [waBusy, setWaBusy]   = useState<string | null>(null);
+  const waQueueRows = useMemo(
+    () => (waQueue ?? []).map(id => bulkRecords.find(r => r.id === id)).filter((r): r is Rec => !!r),
+    [waQueue, bulkRecords]);
+  const waNext = waQueueRows.find(r => !waDone.has(r.id)) ?? null;
+  const startWhatsAppQueue = (list: Rec[]) => {
+    if (!list.length) return;
+    setWaDone(new Set());
+    setWaQueue(list.map(r => r.id));
+  };
+  const sendFromQueue = async (r: Rec) => {
+    setWaBusy(r.id);
+    try {
+      const result = await sendReceiptOnWhatsApp(r);
+      if (result === "failed") {
+        toast({ variant: "destructive", title: "Could not prepare receipt", description: r.studentName });
+        return;
+      }
+      if (result === "cancelled") return;
+      if (result === "popup-blocked") {
+        toast({ variant: "destructive", title: "Allow pop-ups", description: "Your browser blocked WhatsApp. Allow pop-ups for this site, then click Send again." });
+        return;
+      }
+      setWaDone(prev => new Set(prev).add(r.id));
+      void markReceiptSent(r);
+    } finally {
+      setWaBusy(null);
+    }
+  };
+  const closeWhatsAppQueue = () => {
+    const n = waDone.size;
+    if (n > 0) {
+      toast({ title: "Receipts sent to WhatsApp", description: `${n} parent chat${n > 1 ? "s" : ""} opened. Make sure each message was sent.` });
+      setSelectedReceiptIds(prev => { const next = new Set(prev); waDone.forEach(id => next.delete(id)); return next; });
+    }
+    setWaQueue(null);
   };
 
   return (
@@ -580,6 +646,32 @@ export default function FeesReceiptPage() {
                     </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
+
+                {/* Bulk send to parents on WhatsApp */}
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button className="w-full gap-2 bg-green-600 hover:bg-green-700" disabled={loading || !bulkRecords.length || !!waQueue}>
+                      <MessageCircle className="h-4 w-4" /> Send to Parents on WhatsApp
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="w-64">
+                    <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+                      Each parent gets their child&apos;s receipt. Tick students in the list to send only to them.
+                    </DropdownMenuLabel>
+                    <DropdownMenuItem className="cursor-pointer" disabled={!selectedBulkRecords.length}
+                      onClick={() => startWhatsAppQueue(selectedBulkRecords)}>
+                      <MessageCircle className="mr-2 h-4 w-4" /> Send selected ({selectedBulkRecords.length})
+                    </DropdownMenuItem>
+                    <DropdownMenuItem className="cursor-pointer" onClick={() => startWhatsAppQueue(bulkRecords)}>
+                      <MessageCircle className="mr-2 h-4 w-4" /> Send all filtered ({bulkRecords.length})
+                    </DropdownMenuItem>
+                    {bulkRecords.some(r => !r.receiptSentOn) && bulkRecords.some(r => r.receiptSentOn) && (
+                      <DropdownMenuItem className="cursor-pointer" onClick={() => startWhatsAppQueue(bulkRecords.filter(r => !r.receiptSentOn))}>
+                        <MessageCircle className="mr-2 h-4 w-4" /> Send only not-yet-sent ({bulkRecords.filter(r => !r.receiptSentOn).length})
+                      </DropdownMenuItem>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
                 {!loading && records.length > bulkRecords.length && (
                   <p className="text-[11px] text-muted-foreground">
                     {records.length - bulkRecords.length} record{records.length - bulkRecords.length !== 1 ? "s" : ""} with no payment yet {records.length - bulkRecords.length !== 1 ? "are" : "is"} left out.
@@ -590,8 +682,17 @@ export default function FeesReceiptPage() {
 
             {/* Record list */}
             <Card className="border-none shadow-sm overflow-hidden">
-              <CardHeader className="bg-slate-50 border-b py-2 px-4">
+              <CardHeader className="bg-slate-50 border-b py-2 px-4 space-y-0 flex flex-row items-center justify-between gap-2">
                 <CardTitle className="text-sm">{loading ? "Loading…" : `${records.length} Record${records.length !== 1 ? "s" : ""}`}</CardTitle>
+                {/* Tick every record with a payment (for bulk print / download / WhatsApp) */}
+                {!loading && bulkRecords.length > 0 && (
+                  <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+                    <input type="checkbox" className="h-3.5 w-3.5 accent-[#0D7C8F]"
+                      checked={selectedBulkRecords.length === bulkRecords.length}
+                      onChange={e => setSelectedReceiptIds(e.target.checked ? new Set(bulkRecords.map(r => r.id)) : new Set())} />
+                    Select all{selectedBulkRecords.length ? ` (${selectedBulkRecords.length})` : ""}
+                  </label>
+                )}
               </CardHeader>
               <div className="divide-y max-h-[420px] overflow-y-auto">
                 {loading ? (
@@ -621,6 +722,11 @@ export default function FeesReceiptPage() {
                         >
                           {r.balance <= 0 ? "Paid" : `Due ${fmt(r.balance)}`}
                         </Badge>
+                        {r.receiptSentOn && (
+                          <span className="flex items-center gap-0.5 text-[10px] font-semibold text-green-700" title={`Receipt sent on WhatsApp on ${r.receiptSentOn}`}>
+                            <Check className="h-3 w-3" /> Sent
+                          </span>
+                        )}
                       </div>
                     </button>
                   </div>
@@ -740,6 +846,54 @@ export default function FeesReceiptPage() {
             ))}
           </div>
         )}
+
+        {/* Bulk WhatsApp: one parent per click */}
+        <Dialog open={!!waQueue} onOpenChange={v => { if (!v && !waBusy) closeWhatsAppQueue(); }}>
+          <DialogContent className="max-w-lg">
+            <DialogHeader>
+              <DialogTitle>Send Receipts on WhatsApp</DialogTitle>
+              <DialogDescription>
+                Each click gets that student&apos;s receipt PDF ready and opens the parent&apos;s WhatsApp chat with the message typed.
+                On a computer, attach the downloaded PDF and press send. On a phone, pick WhatsApp in the share menu.
+                {" "}<span className="font-semibold text-foreground">{waDone.size} of {waQueueRows.length} done.</span>
+              </DialogDescription>
+            </DialogHeader>
+            {waNext && (
+              <div className="rounded-lg border border-green-200 bg-green-50 p-3">
+                <p className="text-xs font-semibold text-green-800 mb-1">
+                  Next: {waNext.studentName}{parentPhoneOf(waNext) ? ` (+${parentPhoneOf(waNext)})` : " — no phone on file, pick the contact in WhatsApp"}
+                </p>
+                <p className="text-sm text-slate-700 whitespace-pre-wrap">{receiptMessage(waNext)}</p>
+              </div>
+            )}
+            <div className="max-h-56 overflow-y-auto divide-y rounded-md border text-sm">
+              {waQueueRows.map(r => (
+                <div key={r.id} className="flex items-center gap-2 px-3 py-1.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate">{r.studentName}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {r.billNo || "—"} · Paid {fmt(r.collected)}{r.balance > 0 ? ` · Due ${fmt(r.balance)}` : ""}{parentPhoneOf(r) ? "" : " · no phone"}
+                    </p>
+                  </div>
+                  {waDone.has(r.id)
+                    ? <span className="flex items-center gap-1 text-xs text-green-700"><Check className="h-3 w-3" /> Sent</span>
+                    : <Button size="sm" variant="ghost" className="h-7 text-xs" disabled={!!waBusy} onClick={() => sendFromQueue(r)}>
+                        {waBusy === r.id ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <ExternalLink className="mr-1 h-3 w-3" />} Send
+                      </Button>}
+                </div>
+              ))}
+            </div>
+            <DialogFooter className="gap-2">
+              <Button variant="outline" onClick={closeWhatsAppQueue} disabled={!!waBusy}>{waNext ? "Stop" : "Done"}</Button>
+              {waNext && (
+                <Button className="bg-green-600 hover:bg-green-700 gap-2" disabled={!!waBusy} onClick={() => sendFromQueue(waNext)}>
+                  {waBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <MessageCircle className="h-4 w-4" />}
+                  Send next ({waNext.studentName})
+                </Button>
+              )}
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       </main>
     </div>
   );
