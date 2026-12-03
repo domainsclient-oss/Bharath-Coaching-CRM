@@ -24,7 +24,9 @@ import { useFirestoreCollection } from "@/hooks/useFirestoreCollection";
 import { useBranch } from "@/context/BranchContext";
 import { useSettings } from "@/context/SettingsContext";
 import { printOnlyCss } from "@/lib/printOnly";
-import { createFeeReceiptPdf, downloadFeeReceiptPdf, downloadFeeReceiptsBulk, feeReceiptFileName, type ReceiptData } from "@/lib/feeReceipt";
+import { createFeeReceiptPdf, downloadFeeReceiptPdf, downloadFeeReceiptsBulk, feeReceiptFileName, receiptShowsUpiQr, type ReceiptData } from "@/lib/feeReceipt";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Label } from "@/components/ui/label";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { feeForText } from "@/lib/studentFees";
 import { toast } from "@/hooks/use-toast";
@@ -71,7 +73,17 @@ interface FeeDoc {
   installments?: { amount: number; date: string }[];
   /** Last day the receipt was sent to the parent on WhatsApp (yyyy-mm-dd) */
   receiptSentOn?: string;
+  /** Which receipt that send was: "due" (balance left) or "paid" (paid in full) */
+  receiptSentFor?: "due" | "paid";
 }
+
+/** Status filter on the list */
+const STATUS_FILTERS = [
+  { value: "All",  label: "All Status" },
+  { value: "Due",  label: "Fee Due" },
+  { value: "Paid", label: "Fully Paid" },
+] as const;
+type StatusFilter = (typeof STATUS_FILTERS)[number]["value"];
 
 // Class is typed free-form on Add Fee Record ("10", "Class 10", "10th"), so compare the number only
 const classNumber = (c?: string) => (c ?? "").match(/\d+/)?.[0] ?? "";
@@ -98,8 +110,7 @@ const amountInWords = (amount: number) => {
 function ReceiptSlip({ receipt }: { receipt: ReceiptData }) {
   const classBoard = receipt.classBoard.match(/Class\s+([^—]+)\s*—\s*(.+)/);
   const nextPaymentDate = receipt.balance > 0 ? receipt.nextPaymentDate : "";
-  const paymentMode = receipt.paymentMethod ?? receipt.payments[0]?.mode ?? "";
-  const isUpiSelected = /upi/i.test(paymentMode);
+  const isUpiSelected = receiptShowsUpiQr(receipt);
   const isPaidInFull = receipt.collected > 0 && receipt.balance <= 0;
   const fmt = (n: number) => `₹${n.toLocaleString("en-IN")}`;
   const dateLabel = (value: string) => {
@@ -246,7 +257,9 @@ function ReceiptSlip({ receipt }: { receipt: ReceiptData }) {
               <span className="absolute inset-x-1 bottom-2 bg-white/95 text-center text-[8px] font-bold text-rose-600">DEMO</span>
             </div>
             <div className="min-w-0">
-              <p className="text-[9px] font-bold uppercase tracking-[0.18em] text-teal-700">UPI payment option</p>
+              <p className="text-[9px] font-bold uppercase tracking-[0.18em] text-teal-700">
+                {receipt.showUpiQr && receipt.balance > 0 ? `Pay balance by UPI — ${fmt(receipt.balance)}` : "UPI payment option"}
+              </p>
               <p className="mt-1 text-sm font-semibold text-slate-800">{receipt.qrAccountLabel}</p>
               <p className="mt-1 text-xs leading-relaxed text-slate-500">This is a demo QR code and cannot be used for payment.</p>
             </div>
@@ -281,6 +294,7 @@ export default function FeesReceiptPage() {
   const { settings } = useSettings();
   const [classFilter, setClassFilter] = useState("All");
   const [boardFilter, setBoardFilter] = useState("All");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("All");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedReceiptIds, setSelectedReceiptIds] = useState<Set<string>>(new Set());
   const [printBatchIds, setPrintBatchIds] = useState<string[] | null>(null);
@@ -315,9 +329,10 @@ export default function FeesReceiptPage() {
       })
       .filter(r =>
         (classFilter === "All" || classNumber(r.class) === classFilter) &&
-        (boardFilter === "All" || (r.board ?? "").trim().toLowerCase() === boardFilter.toLowerCase())
+        (boardFilter === "All" || (r.board ?? "").trim().toLowerCase() === boardFilter.toLowerCase()) &&
+        (statusFilter === "All" || (statusFilter === "Paid" ? r.balance <= 0 : r.balance > 0))
       ),
-    [allRecords, studentOf, classFilter, boardFilter]
+    [allRecords, studentOf, classFilter, boardFilter, statusFilter]
   );
 
   // The list is a narrow column, so it pages 10 at a time with a compact bar.
@@ -360,8 +375,13 @@ export default function FeesReceiptPage() {
         amount: r.collected,
       }]
     : [];
-  /** One record as receipt data — the same for the single and the bulk download. */
-  const receiptDataOf = (r: Rec): ReceiptData => ({
+  /**
+   * One record as receipt data — the same for the single and the bulk download.
+   * `upiAccountId`: a fee-due receipt shows that account's UPI QR so the parent
+   * can pay the balance (chosen in the bulk WhatsApp send). The recorded payment
+   * method of past payments is not changed by it.
+   */
+  const receiptDataOf = (r: Rec, upiAccountId?: string): ReceiptData => ({
     appName: settings.appName,
     billNo: r.billNo,
     receiptDate: (r.paymentDate ? new Date(r.paymentDate) : new Date())
@@ -380,18 +400,18 @@ export default function FeesReceiptPage() {
     balance: r.balance,
     notes: r.notes,
     nextPaymentDate: r.installments?.find(i => i.amount > 0 && i.date)?.date || r.dueDate,
-    qrAccountLabel: QR_ACCOUNTS.find(account => account.id === qrAccountId)?.label,
+    qrAccountLabel: QR_ACCOUNTS.find(account => account.id === (upiAccountId && r.balance > 0 ? upiAccountId : qrAccountId))?.label,
+    ...(upiAccountId && r.balance > 0 ? { showUpiQr: true } : {}),
   });
 
-  // Bulk: every filtered record that has a payment (a receipt is proof of money paid).
-  const bulkRecords = useMemo(() => records.filter(r => r.collected > 0), [records]);
+  // Bulk: every filtered record — fee due (nothing or part paid) and fully paid alike.
   const selectedBulkRecords = useMemo(
-    () => bulkRecords.filter(r => selectedReceiptIds.has(r.id)),
-    [bulkRecords, selectedReceiptIds]
+    () => records.filter(r => selectedReceiptIds.has(r.id)),
+    [records, selectedReceiptIds]
   );
   const printBatchRecords = useMemo(
-    () => printBatchIds ? bulkRecords.filter(r => printBatchIds.includes(r.id)) : [],
-    [bulkRecords, printBatchIds]
+    () => printBatchIds ? records.filter(r => printBatchIds.includes(r.id)) : [],
+    [records, printBatchIds]
   );
   const toggleReceiptSelection = (id: string) => {
     setSelectedReceiptIds(prev => {
@@ -417,12 +437,12 @@ export default function FeesReceiptPage() {
     };
   }, [printBatchIds]);
   const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
-  const handleBulk = async (format: "pdf" | "zip", sourceRecords: Rec[] = bulkRecords, selectedOnly = false) => {
+  const handleBulk = async (format: "pdf" | "zip", sourceRecords: Rec[] = records, selectedOnly = false) => {
     if (!sourceRecords.length) return;
     const tag = [classFilter !== "All" && `class-${classFilter}`, boardFilter !== "All" && boardFilter].filter(Boolean).join("-") || "all";
     setBulkProgress({ done: 0, total: sourceRecords.length });
     try {
-      await downloadFeeReceiptsBulk(sourceRecords.map(receiptDataOf), format,
+      await downloadFeeReceiptsBulk(sourceRecords.map(r => receiptDataOf(r)), format,
         `Fee-Receipts-${selectedOnly ? "selected-" : ""}${tag}-${new Date().toISOString().slice(0, 10)}`,
         (done, total) => setBulkProgress({ done, total }));
       toast({ title: "Receipts downloaded", description: `${sourceRecords.length} receipt${sourceRecords.length > 1 ? "s" : ""} — ${format === "pdf" ? "one PDF" : "ZIP of PDFs"}.` });
@@ -459,18 +479,30 @@ export default function FeesReceiptPage() {
     const studentId = r.studentId || studentOf.get(r.id)?.id;
     return studentWaNumber(students.find(student => student.id === studentId) ?? {});
   };
-  const receiptMessage = (r: Rec) => {
+  const receiptMessage = (r: Rec, upi = false) => {
     const bill = r.billNo ? ` (Receipt No. ${r.billNo})` : "";
-    return r.balance <= 0
-      ? `Dear Parent, payment of ${fmt(r.collected)} for ${r.studentName} has been received${bill}. Please find the paid receipt attached. — ${settings.appName}`
-      : `Dear Parent, please find the fee receipt for ${r.studentName}${bill}. Paid: ${fmt(r.collected)}; balance due: ${fmt(r.balance)}. — ${settings.appName}`;
+    const next = r.installments?.find(i => i.amount > 0 && i.date)?.date || r.dueDate;
+    const nextDate = next ? new Date(next) : null;
+    const dueBy = (nextDate && !Number.isNaN(nextDate.getTime())
+      ? ` Kindly pay by ${nextDate.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}.`
+      : " Kindly pay at the earliest.")
+      + (upi ? " You can pay by UPI — scan the QR code in the attached receipt." : "");
+    if (r.balance <= 0)
+      return `Dear Parent, payment of ${fmt(r.collected)} for ${r.studentName} has been received${bill}. The fee is fully paid — please find the paid receipt attached. Thank you. — ${settings.appName}`;
+    if (r.collected <= 0)
+      return `Dear Parent, the ${feeForText(r) || "fee"} of ${fmt(r.balance)} for ${r.studentName} is due${bill}.${dueBy} Please find the fee details attached. — ${settings.appName}`;
+    return `Dear Parent, please find the fee receipt for ${r.studentName}${bill}. Paid: ${fmt(r.collected)}; balance due: ${fmt(r.balance)}.${dueBy} — ${settings.appName}`;
   };
+  // The two bulk sends: every fee still due, and fully-paid receipts the parent
+  // hasn't had yet (including those who were sent only the due receipt before).
+  const dueRecords = useMemo(() => records.filter(r => r.balance > 0), [records]);
+  const paidToSend = useMemo(() => records.filter(r => r.collected > 0 && r.balance <= 0 && r.receiptSentFor !== "paid"), [records]);
   /** Send one receipt. Must be called straight from a click (it may open a window). */
-  const sendReceiptOnWhatsApp = async (r: Rec): Promise<"shared" | "opened" | "popup-blocked" | "cancelled" | "failed"> => {
+  const sendReceiptOnWhatsApp = async (r: Rec, upiAccountId?: string): Promise<"shared" | "opened" | "popup-blocked" | "cancelled" | "failed"> => {
     const whatsappWindow = typeof navigator.share === "function" ? null : window.open("about:blank", "_blank");
-    const message = receiptMessage(r);
+    const message = receiptMessage(r, !!upiAccountId && r.balance > 0);
     try {
-      const data = receiptDataOf(r);
+      const data = receiptDataOf(r, upiAccountId);
       const fileName = feeReceiptFileName(data);
       const pdf = await createFeeReceiptPdf(data);
       const file = new File([pdf], fileName, { type: "application/pdf" });
@@ -501,10 +533,16 @@ export default function FeesReceiptPage() {
       return "failed";
     }
   };
-  /** Remember the send on the fee record (shown as "Sent" in the list). */
+  /**
+   * Remember the send on the fee record, and which receipt it was (due / paid),
+   * so a parent who was sent the due receipt still shows up for the paid one
+   * once the fee is cleared.
+   */
   const markReceiptSent = (r: Rec) =>
-    updateDocument("fees", r.id, { receiptSentOn: new Date().toISOString().slice(0, 10) })
-      .catch(err => console.error("[receipt sent mark]", err));
+    updateDocument("fees", r.id, {
+      receiptSentOn: new Date().toISOString().slice(0, 10),
+      receiptSentFor: r.balance <= 0 ? "paid" : "due",
+    }).catch(err => console.error("[receipt sent mark]", err));
 
   const handleSendWhatsApp = async () => {
     if (!selected) return;
@@ -527,18 +565,26 @@ export default function FeesReceiptPage() {
   const [waDone, setWaDone]   = useState<Set<string>>(new Set());
   const [waBusy, setWaBusy]   = useState<string | null>(null);
   const waQueueRows = useMemo(
-    () => (waQueue ?? []).map(id => bulkRecords.find(r => r.id === id)).filter((r): r is Rec => !!r),
-    [waQueue, bulkRecords]);
+    () => (waQueue ?? []).map(id => records.find(r => r.id === id)).filter((r): r is Rec => !!r),
+    [waQueue, records]);
   const waNext = waQueueRows.find(r => !waDone.has(r.id)) ?? null;
+  // How parents pay the balance on the fee-due receipts of this send:
+  // "upi" → those receipts show the chosen account's UPI QR. Paid receipts are untouched.
+  const [waPay, setWaPay] = useState<"recorded" | "upi">("recorded");
+  const [waQrAccount, setWaQrAccount] = useState<(typeof QR_ACCOUNTS)[number]["id"]>("bank-1");
+  const waUpiAccount = waPay === "upi" ? waQrAccount : undefined;
+  const waDueCount = waQueueRows.filter(r => r.balance > 0).length;
   const startWhatsAppQueue = (list: Rec[]) => {
     if (!list.length) return;
     setWaDone(new Set());
+    setWaPay("recorded");
+    setWaQrAccount(qrAccountId);
     setWaQueue(list.map(r => r.id));
   };
   const sendFromQueue = async (r: Rec) => {
     setWaBusy(r.id);
     try {
-      const result = await sendReceiptOnWhatsApp(r);
+      const result = await sendReceiptOnWhatsApp(r, waUpiAccount);
       if (result === "failed") {
         toast({ variant: "destructive", title: "Could not prepare receipt", description: r.studentName });
         return;
@@ -609,26 +655,36 @@ export default function FeesReceiptPage() {
                   </Select>
                 </div>
 
-                {/* Bulk download — every filtered record with a payment */}
+                <div className="space-y-1">
+                  <p className="text-xs font-bold uppercase text-muted-foreground">Status</p>
+                  <Select value={statusFilter} onValueChange={v => { setStatusFilter(v as StatusFilter); setSelectedId(null); setSelectedReceiptIds(new Set()); }}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {STATUS_FILTERS.map(s => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                {/* Bulk download — every filtered record */}
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <Button variant="outline" className="w-full gap-2" disabled={loading || !bulkRecords.length || !!bulkProgress || !!printBatchIds || savingPaymentMethod}>
+                    <Button variant="outline" className="w-full gap-2" disabled={loading || !records.length || !!bulkProgress || !!printBatchIds || savingPaymentMethod}>
                       {bulkProgress
                         ? <><Loader2 className="h-4 w-4 animate-spin" /> Preparing {bulkProgress.done}/{bulkProgress.total}…</>
-                        : <><Download className="h-4 w-4" /> Print / Download Receipts ({bulkRecords.length})</>}
+                        : <><Download className="h-4 w-4" /> Print / Download Receipts ({records.length})</>}
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start" className="w-64">
                     <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
-                      {bulkRecords.length} receipt{bulkRecords.length !== 1 ? "s" : ""} for the selected filters (records with a payment)
+                      {records.length} receipt{records.length !== 1 ? "s" : ""} for the selected filters
                     </DropdownMenuLabel>
                     <DropdownMenuItem className="cursor-pointer" disabled={!selectedBulkRecords.length || !!printBatchIds}
                       onClick={() => printReceipts(selectedBulkRecords)}>
                       <Printer className="mr-2 h-4 w-4" /> Print selected ({selectedBulkRecords.length})
                     </DropdownMenuItem>
-                    <DropdownMenuItem className="cursor-pointer" disabled={!bulkRecords.length || !!printBatchIds}
-                      onClick={() => printReceipts(bulkRecords)}>
-                      <Printer className="mr-2 h-4 w-4" /> Print all filtered ({bulkRecords.length})
+                    <DropdownMenuItem className="cursor-pointer" disabled={!records.length || !!printBatchIds}
+                      onClick={() => printReceipts(records)}>
+                      <Printer className="mr-2 h-4 w-4" /> Print all filtered ({records.length})
                     </DropdownMenuItem>
                     <DropdownMenuItem className="cursor-pointer" disabled={!selectedBulkRecords.length || !!bulkProgress}
                       onClick={() => handleBulk("pdf", selectedBulkRecords, true)}>
@@ -650,7 +706,7 @@ export default function FeesReceiptPage() {
                 {/* Bulk send to parents on WhatsApp */}
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <Button className="w-full gap-2 bg-green-600 hover:bg-green-700" disabled={loading || !bulkRecords.length || !!waQueue}>
+                    <Button className="w-full gap-2 bg-green-600 hover:bg-green-700" disabled={loading || !records.length || !!waQueue}>
                       <MessageCircle className="h-4 w-4" /> Send to Parents on WhatsApp
                     </Button>
                   </DropdownMenuTrigger>
@@ -662,21 +718,19 @@ export default function FeesReceiptPage() {
                       onClick={() => startWhatsAppQueue(selectedBulkRecords)}>
                       <MessageCircle className="mr-2 h-4 w-4" /> Send selected ({selectedBulkRecords.length})
                     </DropdownMenuItem>
-                    <DropdownMenuItem className="cursor-pointer" onClick={() => startWhatsAppQueue(bulkRecords)}>
-                      <MessageCircle className="mr-2 h-4 w-4" /> Send all filtered ({bulkRecords.length})
+                    <DropdownMenuItem className="cursor-pointer" onClick={() => startWhatsAppQueue(records)}>
+                      <MessageCircle className="mr-2 h-4 w-4" /> Send all filtered ({records.length})
                     </DropdownMenuItem>
-                    {bulkRecords.some(r => !r.receiptSentOn) && bulkRecords.some(r => r.receiptSentOn) && (
-                      <DropdownMenuItem className="cursor-pointer" onClick={() => startWhatsAppQueue(bulkRecords.filter(r => !r.receiptSentOn))}>
-                        <MessageCircle className="mr-2 h-4 w-4" /> Send only not-yet-sent ({bulkRecords.filter(r => !r.receiptSentOn).length})
-                      </DropdownMenuItem>
-                    )}
+                    <DropdownMenuItem className="cursor-pointer" disabled={!dueRecords.length}
+                      onClick={() => startWhatsAppQueue(dueRecords)}>
+                      <MessageCircle className="mr-2 h-4 w-4 text-red-500" /> Send fee-due receipts ({dueRecords.length})
+                    </DropdownMenuItem>
+                    <DropdownMenuItem className="cursor-pointer" disabled={!paidToSend.length}
+                      onClick={() => startWhatsAppQueue(paidToSend)}>
+                      <MessageCircle className="mr-2 h-4 w-4 text-green-600" /> Send paid receipts not sent yet ({paidToSend.length})
+                    </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
-                {!loading && records.length > bulkRecords.length && (
-                  <p className="text-[11px] text-muted-foreground">
-                    {records.length - bulkRecords.length} record{records.length - bulkRecords.length !== 1 ? "s" : ""} with no payment yet {records.length - bulkRecords.length !== 1 ? "are" : "is"} left out.
-                  </p>
-                )}
               </CardContent>
             </Card>
 
@@ -684,12 +738,12 @@ export default function FeesReceiptPage() {
             <Card className="border-none shadow-sm overflow-hidden">
               <CardHeader className="bg-slate-50 border-b py-2 px-4 space-y-0 flex flex-row items-center justify-between gap-2">
                 <CardTitle className="text-sm">{loading ? "Loading…" : `${records.length} Record${records.length !== 1 ? "s" : ""}`}</CardTitle>
-                {/* Tick every record with a payment (for bulk print / download / WhatsApp) */}
-                {!loading && bulkRecords.length > 0 && (
+                {/* Tick every record shown (for bulk print / download / WhatsApp) */}
+                {!loading && records.length > 0 && (
                   <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
                     <input type="checkbox" className="h-3.5 w-3.5 accent-[#0D7C8F]"
-                      checked={selectedBulkRecords.length === bulkRecords.length}
-                      onChange={e => setSelectedReceiptIds(e.target.checked ? new Set(bulkRecords.map(r => r.id)) : new Set())} />
+                      checked={selectedBulkRecords.length === records.length}
+                      onChange={e => setSelectedReceiptIds(e.target.checked ? new Set(records.map(r => r.id)) : new Set())} />
                     Select all{selectedBulkRecords.length ? ` (${selectedBulkRecords.length})` : ""}
                   </label>
                 )}
@@ -703,12 +757,11 @@ export default function FeesReceiptPage() {
                   <div key={r.id} className={`flex items-start gap-2 px-4 py-3 hover:bg-slate-50 transition-colors ${selectedId === r.id ? "bg-[#0D7C8F]/5 border-l-2 border-[#0D7C8F]" : ""}`}>
                     <input
                       type="checkbox"
-                      className="mt-1 h-4 w-4 shrink-0 accent-[#0D7C8F] disabled:cursor-not-allowed disabled:opacity-40"
+                      className="mt-1 h-4 w-4 shrink-0 accent-[#0D7C8F]"
                       aria-label={`Select receipt for ${r.studentName}`}
                       checked={selectedReceiptIds.has(r.id)}
-                      disabled={r.collected <= 0}
                       onChange={() => toggleReceiptSelection(r.id)}
-                      title={r.collected <= 0 ? "No payment collected yet" : "Select receipt to print"}
+                      title="Select for bulk print / download / WhatsApp"
                     />
                     <button type="button" onClick={() => setSelectedId(r.id)} className="min-w-0 flex-1 text-left">
                       <p className="text-sm font-semibold text-[#1E2A4A] truncate">{r.studentName}</p>
@@ -723,8 +776,11 @@ export default function FeesReceiptPage() {
                           {r.balance <= 0 ? "Paid" : `Due ${fmt(r.balance)}`}
                         </Badge>
                         {r.receiptSentOn && (
-                          <span className="flex items-center gap-0.5 text-[10px] font-semibold text-green-700" title={`Receipt sent on WhatsApp on ${r.receiptSentOn}`}>
-                            <Check className="h-3 w-3" /> Sent
+                          <span
+                            className={`flex items-center gap-0.5 text-[10px] font-semibold ${r.receiptSentFor === "due" ? "text-amber-600" : "text-green-700"}`}
+                            title={`${r.receiptSentFor === "due" ? "Fee-due" : r.receiptSentFor === "paid" ? "Paid" : ""} receipt sent on WhatsApp on ${r.receiptSentOn}`.trim()}
+                          >
+                            <Check className="h-3 w-3" /> {r.receiptSentFor === "due" ? "Due sent" : r.receiptSentFor === "paid" ? "Paid sent" : "Sent"}
                           </span>
                         )}
                       </div>
@@ -858,12 +914,41 @@ export default function FeesReceiptPage() {
                 {" "}<span className="font-semibold text-foreground">{waDone.size} of {waQueueRows.length} done.</span>
               </DialogDescription>
             </DialogHeader>
+            {/* Payment option for the fee-due receipts in this send */}
+            {waDueCount > 0 && (
+              <div className="rounded-lg border bg-slate-50 p-3 space-y-2">
+                <p className="text-xs font-semibold text-[#1E2A4A]">
+                  How should parents pay the balance? <span className="font-normal text-muted-foreground">({waDueCount} fee-due receipt{waDueCount !== 1 ? "s" : ""} in this list)</span>
+                </p>
+                <RadioGroup value={waPay} onValueChange={v => setWaPay(v as typeof waPay)} className="gap-1.5">
+                  <div className="flex items-center gap-2">
+                    <RadioGroupItem value="recorded" id="wa-pay-recorded" />
+                    <Label htmlFor="wa-pay-recorded" className="font-normal cursor-pointer text-sm">No QR — receipt as recorded</Label>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <RadioGroupItem value="upi" id="wa-pay-upi" />
+                    <Label htmlFor="wa-pay-upi" className="font-normal cursor-pointer text-sm">UPI — show the QR code on the receipt</Label>
+                    {waPay === "upi" && (
+                      <Select value={waQrAccount} onValueChange={v => setWaQrAccount(v as typeof waQrAccount)}>
+                        <SelectTrigger className="h-8 w-44 bg-white"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {QR_ACCOUNTS.map(a => <SelectItem key={a.id} value={a.id}>{a.label} (demo)</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    )}
+                  </div>
+                </RadioGroup>
+                <p className="text-[11px] text-muted-foreground">
+                  Applies to the receipts sent from now on. Fully-paid receipts are not changed. The QR is still a demo image until the real bank QR codes are added.
+                </p>
+              </div>
+            )}
             {waNext && (
               <div className="rounded-lg border border-green-200 bg-green-50 p-3">
                 <p className="text-xs font-semibold text-green-800 mb-1">
                   Next: {waNext.studentName}{parentPhoneOf(waNext) ? ` (+${parentPhoneOf(waNext)})` : " — no phone on file, pick the contact in WhatsApp"}
                 </p>
-                <p className="text-sm text-slate-700 whitespace-pre-wrap">{receiptMessage(waNext)}</p>
+                <p className="text-sm text-slate-700 whitespace-pre-wrap">{receiptMessage(waNext, !!waUpiAccount && waNext.balance > 0)}</p>
               </div>
             )}
             <div className="max-h-56 overflow-y-auto divide-y rounded-md border text-sm">

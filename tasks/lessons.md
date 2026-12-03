@@ -234,3 +234,27 @@ under filters that matched no exam ("Choose the exam (0)"). The first fix only c
 - When a selection (URL param, id prop) can go back to "none", the effect that loads it must
   reset the derived state too (`setExam(null)`, `setRows([])`) — not just skip loading.
 - Test the "goes back to nothing" path, not only "pick A → pick B".
+
+## When adding a bulk feature, question the old eligibility rule it inherits
+
+**What happened:** Fees Receipt bulk WhatsApp was built on the existing "records with a payment"
+list (a code comment said "a receipt is proof of money paid"). The user's real need was to send
+fee-due receipts too, then the fully-paid receipt after payment — so due records couldn't be ticked.
+
+**How to apply:**
+- A new action (send / notify) often has a different audience than the old one (print / proof).
+  Before reusing a filtered list, ask "who is this new action for?", not "what did the old one use?".
+- For "sent" tracking, store *what* was sent (e.g. `receiptSentFor: due | paid`), not only *when*,
+  so a later stage (paid after due) is still found as "not sent yet".
+
+## A new filter must go into every useMemo dependency list that reads it
+
+**What happened:** Fees Receipt got a Status filter. The check was added inside the `records`
+useMemo, but `statusFilter` was not added to its deps, so picking "Fee Due" changed nothing on
+screen — the list only refreshed when some other filter changed. Typecheck can't catch this
+(the project has no react-hooks lint running).
+
+**How to apply:**
+- When adding a state variable to a useMemo/useEffect body, edit the deps array in the same change.
+- After adding a filter, grep the file for the other filters' names (e.g. `boardFilter`) and make
+  sure the new one appears next to them everywhere — deps arrays included.

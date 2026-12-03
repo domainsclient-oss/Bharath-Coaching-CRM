@@ -23,6 +23,16 @@ export interface ReceiptData {
   notes?: string;
   nextPaymentDate?: string;
   qrAccountLabel?: string;
+  /**
+   * Show the UPI QR so the parent can pay the balance (chosen when sending fee-due
+   * receipts). Left out: shown only when the payment method is UPI.
+   */
+  showUpiQr?: boolean;
+}
+
+/** Whether the receipt shows the UPI QR box (same rule for the screen and the PDF). */
+export function receiptShowsUpiQr(r: Pick<ReceiptData, "showUpiQr" | "paymentMethod" | "payments">): boolean {
+  return r.showUpiQr ?? /upi/i.test(r.paymentMethod ?? r.payments[0]?.mode ?? "");
 }
 
 const W = 1240, H = 1754;   // A4 at 150 dpi
@@ -367,8 +377,7 @@ function draw(r: ReceiptData, logo: HTMLImageElement | null): HTMLCanvasElement 
   });
   y += totalH + 22;
 
-  const paymentMode = r.paymentMethod ?? r.payments[0]?.mode ?? "—";
-  if (/upi/i.test(paymentMode)) {
+  if (receiptShowsUpiQr(r)) {
     ctx.fillStyle = "#F0FDFA";
     roundRect(ctx, M, y, outerW, 130, 12);
     ctx.fill();
@@ -376,7 +385,7 @@ function draw(r: ReceiptData, logo: HTMLImageElement | null): HTMLCanvasElement 
     ctx.lineWidth = 1.5;
     ctx.stroke();
     drawDummyQr(ctx, M + 20, y + 17, 92);
-    text(ctx, "UPI PAYMENT OPTION", M + 132, y + 37, 13, { color: TEAL, weight: "bold" });
+    text(ctx, r.showUpiQr && r.balance > 0 ? `PAY BALANCE BY UPI — RS. ${r.balance.toLocaleString("en-IN")}` : "UPI PAYMENT OPTION", M + 132, y + 37, 13, { color: TEAL, weight: "bold" });
     text(ctx, r.qrAccountLabel ?? "Bank Account 1", M + 132, y + 65, 19, { weight: "bold" });
     text(ctx, "DEMO QR — NOT FOR PAYMENT", M + 132, y + 91, 13, { color: RED, weight: "bold" });
     text(ctx, "This placeholder cannot be used to make a payment.", M + 132, y + 113, 13, { color: MUTED });
